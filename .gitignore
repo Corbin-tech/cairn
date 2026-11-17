@@ -1,0 +1,17 @@
+# Gleam build artifacts
+build/
+*.beam
+*.ez
+
+# Erlang crash dumps
+erl_crash.dump
+*.crash.dump
+
+# Local runtime data (SQLite db, session state)
+data/
+
+# Logs
+*.log
+
+# OS
+.DS_Store
