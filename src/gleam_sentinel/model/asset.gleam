@@ -45,14 +45,21 @@ pub fn kind_from_string(value: String) -> Result(Kind, Nil) {
   }
 }
 
-/// Tags are stored as a comma-separated string for now; helpers hide that.
+/// Tags are stored as a JSON array in the column (migration 2); helpers
+/// hide that, and malformed rows decode as no tags rather than failing.
 pub fn encode_tags(tags: List(String)) -> String {
-  tags |> list.map(string.trim) |> list.filter(fn(t) { t != "" })
-  |> string.join(",")
+  tags
+  |> list.map(string.trim)
+  |> list.filter(fn(tag) { tag != "" })
+  |> json.array(json.string)
+  |> json.to_string
 }
 
 pub fn decode_tags(raw: String) -> List(String) {
-  raw |> string.split(",") |> list.filter(fn(t) { t != "" })
+  case json.parse(from: raw, using: decode.list(decode.string)) {
+    Ok(tags) -> tags
+    Error(_) -> []
+  }
 }
 
 /// Decode an `(id, project_id, kind, value, tags, notes, created_at)` row.

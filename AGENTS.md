@@ -5,11 +5,12 @@ Lint/format is not configured; match surrounding style.
 
 ## Layout
 
-- `src/gleam_sentinel/model/` — pure domain types + row decoders + JSON views. No SQL, no HTTP.
-- `src/gleam_sentinel/store/` — all SQL. `store/projects.gleam` is the canonical shape for new stores (list/get/create/set_status/delete; writes read back the record).
-- `src/gleam_sentinel/web/router.gleam` — routes + input decoders. Add routes to the big `(method, segments)` case; keep handlers below it.
+- `src/gleam_sentinel/model/` — pure domain types + row decoders + JSON views. No SQL, no HTTP. State machines (one-way decisions, review-workflow transitions) live here.
+- `src/gleam_sentinel/store/` — all SQL. `store/projects.gleam` is the canonical shape for new stores (list/get/create/set_status/delete; writes read back the record). Shared helpers (`nil_decoder`, `unexpected`, `int_decoder`, `changed`) live in `store/sql.gleam` — import them from there, not from other stores.
+- `src/gleam_sentinel/web/router.gleam` — routes; add to the big `(method, segments)` case, keep handlers below it. Request-body decoders live in `web/inputs.gleam`.
+- `web/auth.gleam` gates every `/api` route behind a bearer token (`auth.is_open_route` lists the exceptions — health, version, console). New routes are protected automatically; do not add open routes without updating `docs/security.md`.
 - Actors: `orchestrator.gleam`, `osint/watcher.gleam` — messages with `Get*` reply subjects, `process.call` wrappers.
-- Subsystem seams: `agent.gleam` (LLM contract), `mitm.gleam` (proxy, phase 3), `fuzz.gleam` (raw send), `http/raw.gleam` (raw HTTP text).
+- Subsystem seams: `agent.gleam` (LLM contract), `mitm.gleam` (proxy, phase 3), `fuzz.gleam` (raw send), `evidence.gleam` (attachments), `report.gleam` (markdown export), `http/raw.gleam` (raw HTTP text).
 - Migrations: append `(version, ddl)` in `db.gleam`; never rewrite an applied migration. DB file default `data/sentinel.db` (git-ignored).
 
 ## Conventions that matter

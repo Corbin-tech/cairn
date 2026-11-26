@@ -1,10 +1,59 @@
 //// Store: the per-project asset library.
 
 import gleam/dynamic/decode
+import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/asset
 import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
+
+/// Optional filters for the asset listing: exact kind, JSON-array tag
+/// membership, and a substring value match.
+pub type Filters {
+  Filters(kind: Option(String), tag: Option(String), value: Option(String))
+}
+
+pub fn no_filters() -> Filters {
+  Filters(kind: None, tag: None, value: None)
+}
+
+/// List a project's assets with optional filters. The SQL structure is
+/// fixed per filter combination and all values are bound parameters.
+pub fn search(
+  connection: sqlight.Connection,
+  project_id: Int,
+  filters: Filters,
+) -> Result(List(asset.Asset), sqlight.Error) {
+  let #(kind_clause, kind_args) = case filters.kind {
+    Some(kind) -> #(" and kind = ?", [sqlight.text(kind)])
+    None -> #("", [])
+  }
+  let #(tag_clause, tag_args) = case filters.tag {
+    Some(tag) ->
+      // Tags are JSON arrays: match a quoted element to avoid
+      // substring collisions with other tags.
+      #(" and tags like ?", [sqlight.text("%\"" <> tag <> "\"%")])
+    None -> #("", [])
+  }
+  let #(value_clause, value_args) = case filters.value {
+    Some(value) -> #(" and value like ?", [sqlight.text("%" <> value <> "%")])
+    None -> #("", [])
+  }
+  sqlight.query(
+    "select id, project_id, kind, value, tags, notes, created_at
+     from assets where project_id = ?"
+    <> kind_clause
+    <> tag_clause
+    <> value_clause
+    <> " order by created_at desc limit 500",
+    on: connection,
+    with: [
+      sqlight.int(project_id),
+      ..list.flatten([kind_args, tag_args, value_args])
+    ],
+    expecting: asset.decoder(),
+  )
+}
 
 pub fn list_by_project(
   connection: sqlight.Connection,

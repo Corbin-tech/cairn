@@ -5,7 +5,7 @@
 //// agent runtime (phase 6) will replay as model context.
 
 import gleam/dynamic/decode
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/task
 import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
@@ -89,6 +89,69 @@ fn fetch_last_task(
 
 pub type ChatMessage {
   ChatMessage(id: Int, session_id: Int, role: String, content: String, created_at: String)
+}
+
+/// A chat session row, including the session-scoped approval mode
+/// (phase 1): approvals raised inside a session inherit its mode unless
+/// the operator changed it.
+pub type Session {
+  Session(
+    id: Int,
+    project_id: Option(Int),
+    title: String,
+    mode: String,
+    created_at: String,
+  )
+}
+
+/// Fetch one session, if it exists.
+pub fn get_session(
+  connection: sqlight.Connection,
+  id: Int,
+) -> Result(Option(Session), sqlight.Error) {
+  case
+    sqlight.query(
+      "select id, project_id, title, mode, created_at
+       from chat_sessions where id = ?",
+      on: connection,
+      with: [sqlight.int(id)],
+      expecting: session_decoder(),
+    )
+  {
+    Ok([]) -> Ok(None)
+    Ok([found]) -> Ok(Some(found))
+    Ok(_) -> Ok(None)
+    Error(error) -> Error(error)
+  }
+}
+
+/// Set the session-scoped approval mode. Mode strings are validated by
+/// the caller (`model/approval.mode_from_string`) before they get here.
+pub fn set_session_mode(
+  connection: sqlight.Connection,
+  id: Int,
+  mode: String,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "update chat_sessions set mode = ? where id = ?",
+      on: connection,
+      with: [sqlight.text(mode), sqlight.int(id)],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
+fn session_decoder() -> decode.Decoder(Session) {
+  use id <- decode.field(0, decode.int)
+  use project_id <- decode.field(1, decode.optional(decode.int))
+  use title <- decode.field(2, decode.string)
+  use mode <- decode.field(3, decode.string)
+  use created_at <- decode.field(4, decode.string)
+  decode.success(Session(id:, project_id:, title:, mode:, created_at:))
 }
 
 pub fn create_session(

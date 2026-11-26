@@ -13,13 +13,14 @@ Done:
 - Raw HTTP parser + renderer with tests; chat + tool-registry contracts in `agent.gleam`.
 - 30 passing tests.
 
-## Phase 1 — Core CRUD + report polish
+## Phase 1 — Core CRUD + report polish (done)
 
-- Finding review workflow (confirm/false-positive/fix) with evidence attachments on disk under `data/evidence/`.
-- Asset tags as real JSON in column + filter endpoints.
-- Markdown report export per project (findings grouped by severity, asset list, audit tail): `GET /api/projects/:id/report.md`.
-- Session-scoped approval mode settings per `chat_sessions`.
-- Exit criteria: an engagement can be fully recorded and exported without touching the DB manually.
+- Finding review workflow: validated transitions (open → confirmed → fixed, false-positive and reopen paths; see `model/finding.can_transition`), enforced in the store with a status-guarded update so concurrent reviewers cannot skip states. Conflicts surface as 409 with the current state.
+- Evidence attachments on disk under `data/evidence/<finding_id>/`: sanitised, digest-prefixed file names, sha256 + size + content-type catalogued in the `finding_evidence` table (migration 2), download route serves the stored bytes.
+- Asset tags stored as JSON arrays (migration 2) with filter endpoints: `GET /api/assets?project=&kind=&tag=&value=`.
+- Markdown report export per project — findings grouped by severity, asset inventory, recent audit tail: `GET /api/projects/:id/report.md`.
+- Session-scoped approval mode: `GET`/`PATCH /api/sessions/:id` (`manual|auto|ai`); approval requests carrying a `session_id` inherit the session's mode server-side — callers never set a mode.
+- Exit criteria met: an engagement can be recorded (findings, evidence, review workflow) and exported without touching the DB manually.
 
 ## Phase 2 — Console UI + auth
 

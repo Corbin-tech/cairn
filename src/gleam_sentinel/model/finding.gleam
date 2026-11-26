@@ -87,6 +87,20 @@ pub fn status_from_string(value: String) -> Result(Status, Nil) {
   }
 }
 
+/// The review workflow: an open finding is confirmed or dismissed as a
+/// false positive; a confirmed finding is fixed, reclassified, or
+/// reopened; fixed and false-positive findings can be reopened if the
+/// issue resurfaces or the assessment changes. Re-asserting the current
+/// status is allowed (idempotent), everything else is a 409.
+pub fn can_transition(from: Status, to: Status) -> Bool {
+  case from, to {
+    Open, Confirmed | Open, FalsePositive -> True
+    Confirmed, Fixed | Confirmed, FalsePositive | Confirmed, Open -> True
+    FalsePositive, Open | Fixed, Open -> True
+    _, _ -> from == to
+  }
+}
+
 /// Decode a `(id, project_id, asset_id, title, severity, cvss, status,
 /// evidence, created_at)` row.
 pub fn decoder() -> decode.Decoder(Finding) {

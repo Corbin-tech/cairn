@@ -37,6 +37,8 @@ gleam test         # run the test suite
 gleam run -m gleam_sentinel -- version
 ```
 
+**Authentication:** every `/api` route except `health`, `version` and the console placeholder requires `Authorization: Bearer <token>`. The token is read from `SENTINEL_TOKEN`, or generated on first boot into `data/sentinel.token` (mode 0600). Verified by a 16-sub-agent security audit; full auth lands in phase 2.
+
 Configuration is environment-driven with development defaults:
 
 | Variable | Default | Meaning |
@@ -45,42 +47,49 @@ Configuration is environment-driven with development defaults:
 | `SENTINEL_PORT` | `7900` | Console port |
 | `SENTINEL_DATA_DIR` | `data` | Runtime artifacts directory |
 | `SENTINEL_DB` | `data/sentinel.db` | SQLite database path |
+| `SENTINEL_TOKEN` | (generated) | API bearer token override |
 | `SENTINEL_OSINT_INTERVAL_MS` | `60000` | OSINT watcher poll interval |
 | `SENTINEL_APPROVAL_MODE` | `manual` | Default approval mode (`manual`, `auto`, `ai`) |
 
-By default the console binds to loopback only. Do not expose it to a network without auth (phase 2 adds authentication).
+By default the console binds to loopback only. Do not expose it to a network before phase 2 lands user auth.
 
 ## API sketch
 
 All routes live under `/api`. State-changing actions write rows to the audit trail. Highlights:
 
 ```http
-GET    /api/health
-GET    /api/version
+GET    /api/health                              (open)   liveness probe
+GET    /api/version                             (open)   version info
 GET    /api/projects
 POST   /api/projects                        {"name": "...", "description": "..."}
 GET    /api/projects/:id
 PATCH  /api/projects/:id                     {"status": "active|paused|archived"}
 DELETE /api/projects/:id
 GET    /api/projects/:id/dashboard          project + open findings by severity + orchestrator status
-POST   /api/assets                          {"project_id": 1, "kind": "domain", "value": "example.com"}
-GET    /api/assets?project=1
+GET    /api/projects/:id/report.md          markdown engagement report (phase 1)
+POST   /api/assets                          {"project_id": 1, "kind": "domain", "value": "example.com", "tags": ["web"]}
+GET    /api/assets?project=1&kind=&tag=&value=   filter by kind, JSON tag, value substring
 POST   /api/findings                        {"project_id": 1, "title": "...", "severity": "high", "cvss": 8.1}
 GET    /api/findings?project=1
 PATCH  /api/findings/:id                     {"status": "open|confirmed|false_positive|fixed"}
-POST   /api/approvals                        {"command": "...", "reason": "..."}   → pending approval
+                                                  transitions validated; conflicts return 409 with current state
+POST   /api/findings/:id/evidence           {"name": "...", "content_b64": "...", "content_type": "..."} (phase 1)
+GET    /api/findings/:id/evidence            list attachments
+GET    /api/findings/:id/evidence/:eid       download (content served from the store, digest-prefixed path)
+POST   /api/approvals                        {"command": "...", "reason": "...", "session_id?": 1}
 POST   /api/approvals/:id/decision           {"verdict": "approve|deny"}          → one-shot; 409 if already decided
 GET    /api/approvals
 GET    /api/audit
 POST   /api/fuzz/send                        {"raw": "GET / HTTP/1.1\r\nHost: ...\r\n\r\n", "tls": true}
-GET    /api/flows?project=1&limit=50
+GET    /api/flows?project=1&limit=50          limit clamped to 1..500
 GET    /api/mitm                             stub status (phase 3)
 GET    /api/osint/repos / POST /api/osint/repos / GET /api/osint/repos/:id/events
 GET    /api/osint/status
 POST   /api/tasks                           {"prompt": "...", "project_id": 1}
 GET    /api/orchestrator
 GET    /api/agent/tools
-POST   /api/sessions / GET /api/sessions/:id/messages / POST /api/sessions/:id/messages
+POST   /api/sessions / GET /api/sessions/:id / PATCH /api/sessions/:id {"mode": "manual|auto|ai"}
+GET    /api/sessions/:id/messages / POST /api/sessions/:id/messages
 GET    /api/pocs?q=cve-2021  /  GET|POST /api/poc-feeds
 ```
 
@@ -89,20 +98,22 @@ GET    /api/pocs?q=cve-2021  /  GET|POST /api/poc-feeds
 ```text
 src/gleam_sentinel.gleam          entrypoint (CLI: serve / version / help)
 src/gleam_sentinel/
-  app.gleam                        assembly: db + actors + web server
+  app.gleam                        assembly: db + token + actors + web server
   config.gleam                     env-driven configuration
   db.gleam                         SQLite open + versioned migrations
   version.gleam                    version constants
   model/                           domain types + decoders + JSON views
-  store/                           SQL per aggregate (projects is the exemplar)
-  web/                             wisp router + request context
+  store/                           SQL per aggregate (sql.gleam holds shared helpers)
+  web/                             router + token gate + input decoders + context
   orchestrator.gleam               task-queue actor (stub executor until phase 6)
   osint/watcher.gleam              self-rescheduling poll actor
   agent.gleam                      agent contract: messages, tool registry, run_step
   fuzz.gleam                       raw-request sender + flow recording
+  evidence.gleam                   evidence attachments: sanitise, digest, persist
+  report.gleam                     markdown engagement report builder
   http/raw.gleam                   raw HTTP text <-> gleam/http request/response
   mitm.gleam                       MITM service stub (phase 3 plan recorded)
-test/                              gleeunit suites (parser, models, migrations, store)
+test/                              gleeunit suites (auth, workflow, evidence, report, db, raw http)
 docs/                              architecture, roadmap, security
 ```
 

@@ -4,11 +4,12 @@ Sentinel is an operator-side tool for **authorized** penetration testing: engage
 
 ## Hard rules baked into the design
 
-1. **Approval workflow for side effects.** All side-effecting agent tools (`run_command`, `send_raw_http`) must pass through the approval workflow (`model/approval`). The default mode is `manual`: **nothing runs without a human decision**. Each decision is one-way and audited; there is no code path that flips an approval back to pending.
+1. **Approval workflow for side effects.** All side-effecting agent tools (`run_command`, `send_raw_http`) must pass through the approval workflow (`model/approval`). The default mode is `manual`: **nothing runs without a human decision**. Each decision is one-way, verified with a `changes()`-checked guarded UPDATE (exactly one racing decision wins), and audited; there is no code path that flips an approval back to pending. The mode on an approval record is **server-side policy** — resolved from the session it was raised in or the configured default — never a request field.
 2. **The audit trail is append-only and unforgeable from the tool's own API.** The API exposes no route to edit or delete `audit_log`, `approvals.decided_at` is set by the state machine only, and every mutation currently in the codebase records what it did.
-3. **Loopback-only console by default.** `SENTINEL_HOST=127.0.0.1`. Exposing the console on a network before phase 2 lands auth is explicitly unsupported.
-4. **Scoping is structural.** Assets and findings cascade-delete with their project; there is no "global" place the tool itself writes temporary attack data outside `data/`, one directory per engagement.
-5. **Explicit stubs, no fake capabilities.** Anything not implemented (MITM capture, OSINT polling, LLM runtime) reports its phase instead of pretending to work. The chat assistant never fabricates an answer; unreplied messages say the runtime is pending.
+3. **Loopback-only console, bearer-token gated.** `SENTINEL_HOST=127.0.0.1` by default, and every `/api` route except `health`, `version` and the console placeholder requires an `Authorization: Bearer` token (`web/auth.gleam`): from `SENTINEL_TOKEN`, or generated on first boot into `data/sentinel.token` with owner-only permissions and compared in constant time. The gate closes the "any local process can decide approvals / delete projects / pivot fuzz requests" hole found by the first audit; phase 2 replaces the static token with user accounts.
+4. **Scoping is structural.** Assets and findings cascade-delete with their project; evidence attachments live under `data/evidence/<finding_id>/` with digest-prefixed, sanitised file names; there is no "global" place the tool writes attack data outside `data/`, one directory per engagement.
+5. **State machines are enforced where the data lives.** Finding review transitions (`open → confirmed → fixed`, reopen paths) are validated in the store with a status-guarded update; concurrent reviewers cannot skip states. Task lifecycle and approval decide-once follow the same pattern.
+6. **Explicit stubs, no fake capabilities.** Anything not implemented (MITM capture, OSINT polling, LLM runtime) reports its phase instead of pretending to work. The chat assistant never fabricates an answer; unreplied messages say the runtime is pending.
 
 ## Approval modes and their failure behaviour
 

@@ -156,6 +156,30 @@ pub const migrations = [
     create index if not exists chat_messages_session on chat_messages(session_id);
     ",
   ),
+  #(
+    2,
+    "
+    create table if not exists finding_evidence (
+      id integer primary key autoincrement,
+      finding_id integer not null references findings(id) on delete cascade,
+      name text not null,
+      stored_as text not null,
+      sha256 text not null,
+      byte_size integer not null,
+      content_type text not null default 'application/octet-stream',
+      created_at text not null default (datetime('now'))
+    );
+    create index if not exists finding_evidence_finding on finding_evidence(finding_id);
+
+    -- Phase 1: asset tags move from comma-separated text to JSON arrays.
+    -- The `not like '[%'` guard keeps the conversion idempotent.
+    update assets set tags = case
+      when tags = '' then '[]'
+      else '[\"' || replace(tags, ',', '\",\"') || '\"]'
+    end
+    where tags not like '[%';
+    ",
+  ),
 ]
 
 /// Open (creating if needed) the database and bring its schema up to date.

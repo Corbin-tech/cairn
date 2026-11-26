@@ -5,10 +5,12 @@
 //// `Context`; state-changing actions write audit rows (approvals do so
 //// in `store/approvals.decide`).
 
+import gleam/bit_array
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/http
 import gleam/http/request
+import gleam/http/response
 import gleam/int
 import gleam/json
 import gleam/list
@@ -16,6 +18,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam_sentinel/agent
 import gleam_sentinel/config.{type Config}
+import gleam_sentinel/evidence
 import gleam_sentinel/fuzz
 import gleam_sentinel/http/raw
 import gleam_sentinel/mitm
@@ -28,8 +31,10 @@ import gleam_sentinel/model/project
 import gleam_sentinel/model/task as task_model
 import gleam_sentinel/osint/watcher
 import gleam_sentinel/orchestrator
+import gleam_sentinel/report
 import gleam_sentinel/store/approvals
 import gleam_sentinel/store/assets
+import gleam_sentinel/store/evidence as evidence_store
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
 import gleam_sentinel/store/osint
@@ -39,6 +44,13 @@ import gleam_sentinel/store/tasks
 import gleam_sentinel/version
 import gleam_sentinel/web/auth
 import gleam_sentinel/web/context.{type Context}
+import gleam_sentinel/web/inputs.{
+  approval_input_decoder, asset_input_decoder, chat_message_input_decoder,
+  decision_input_decoder, evidence_input_decoder, feed_input_decoder,
+  finding_input_decoder, fuzz_input_decoder, osint_repo_input_decoder,
+  project_input_decoder, session_input_decoder, session_mode_input_decoder,
+  status_input_decoder, task_input_decoder,
+}
 import sqlight
 import wisp.{type Request, type Response}
 
@@ -65,6 +77,7 @@ pub fn handle(request: Request, ctx: Context) -> Response {
     http.Patch, ["api", "projects", id] -> set_project_status(id, request, ctx)
     http.Delete, ["api", "projects", id] -> delete_project(id, ctx)
     http.Get, ["api", "projects", id, "dashboard"] -> project_dashboard(id, ctx)
+    http.Get, ["api", "projects", id, "report.md"] -> project_report(id, ctx)
 
     // -- Assets ---------------------------------------------------------
     http.Get, ["api", "assets"] -> list_assets(request, ctx)
@@ -74,6 +87,11 @@ pub fn handle(request: Request, ctx: Context) -> Response {
     http.Get, ["api", "findings"] -> list_findings(request, ctx)
     http.Post, ["api", "findings"] -> create_finding(request, ctx)
     http.Patch, ["api", "findings", id] -> set_finding_status(id, request, ctx)
+    http.Get, ["api", "findings", id, "evidence"] -> evidence_list(id, ctx)
+    http.Post, ["api", "findings", id, "evidence"] ->
+      evidence_upload(id, request, ctx)
+    http.Get, ["api", "findings", id, "evidence", evidence_id] ->
+      evidence_download(id, evidence_id, ctx)
 
     // -- Approvals + audit -------------------------------------------
     http.Get, ["api", "approvals"] -> list_approvals(ctx)
@@ -106,6 +124,8 @@ pub fn handle(request: Request, ctx: Context) -> Response {
     // -- Agent + chat sessions ---------------------------------------
     http.Get, ["api", "agent", "tools"] -> agent_tools()
     http.Post, ["api", "sessions"] -> create_chat_session(request, ctx)
+    http.Get, ["api", "sessions", id] -> show_session(id, ctx)
+    http.Patch, ["api", "sessions", id] -> update_session_mode(id, request, ctx)
     http.Get, ["api", "sessions", id, "messages"] -> chat_messages(id, ctx)
     http.Post, ["api", "sessions", id, "messages"] ->
       append_chat_message(id, request, ctx)
@@ -283,11 +303,18 @@ fn list_assets(request: Request, ctx: Context) -> Response {
   case param(wisp.get_query(request), "project") {
     Some(project_id) ->
       case int.parse(project_id) {
-        Ok(id) ->
-          case assets.list_by_project(ctx.db, id) {
+        Ok(id) -> {
+          let filters =
+            assets.Filters(
+              kind: param(wisp.get_query(request), "kind"),
+              tag: param(wisp.get_query(request), "tag"),
+              value: param(wisp.get_query(request), "value"),
+            )
+          case assets.search(ctx.db, id, filters) {
             Ok(rows) -> json_ok(json.array(rows, asset.to_json))
             Error(_) -> wisp.internal_server_error()
           }
+        }
         Error(_) -> bad_request("project id must be an integer")
       }
     None -> bad_request("missing ?project= filter")
@@ -381,15 +408,237 @@ fn set_finding_status(id: String, request: Request, ctx: Context) -> Response {
     case decode.run(body, status_input_decoder()) {
       Ok(status) ->
         case int.parse(id), finding.status_from_string(status) {
-          Ok(id), Ok(status) ->
-            case findings.set_status(ctx.db, id, status) {
-              Ok(Nil) -> ok_true()
-              Error(_) -> wisp.internal_server_error()
-            }
           Error(_), _ -> bad_request("finding id must be an integer")
           _, Error(_) -> bad_request("unknown finding status")
+          Ok(id), Ok(next) ->
+            case findings.set_status(ctx.db, id, next) {
+              Ok(Nil) -> {
+                let _ =
+                  approvals.audit_record(
+                    ctx.db,
+                    "operator",
+                    "finding.status",
+                    int.to_string(id),
+                    finding.status_to_string(next),
+                  )
+                ok_true()
+              }
+              Error(findings.FindingMissing) -> wisp.not_found()
+              Error(findings.InvalidTransition(current, requested)) ->
+                wisp.response(409)
+                |> wisp.json_body(
+                  json.to_string(
+                    json.object([
+                      #("ok", json.bool(False)),
+                      #("error", json.string("invalid status transition")),
+                      #("current", json.string(finding.status_to_string(current))),
+                      #(
+                        "requested",
+                        json.string(finding.status_to_string(requested)),
+                      ),
+                    ]),
+                  ),
+                )
+              Error(findings.StoreError(_)) -> wisp.internal_server_error()
+            }
         }
       Error(_) -> bad_request("expected {status}")
+    }
+  })
+}
+
+// -- Evidence attachments ------------------------------------------------------
+
+fn evidence_upload(id: String, request: Request, ctx: Context) -> Response {
+  case int.parse(id) {
+    Error(_) -> bad_request("finding id must be an integer")
+    Ok(finding_id) -> {
+      // Base64 in JSON costs ~4/3 the bytes; allow a little headroom
+      // over the service's hard cap.
+      let request = wisp.set_max_body_size(request, 15 * 1024 * 1024)
+      wisp.require_json(request, fn(body: Dynamic) {
+        case decode.run(body, evidence_input_decoder()) {
+          Ok(input) ->
+            case bit_array.base64_decode(input.content_b64) {
+              Error(_) -> bad_request("content_b64 is not valid base64")
+              Ok(content) ->
+                case
+                  evidence.save(
+                    ctx.db,
+                    ctx.config.data_dir,
+                    finding_id,
+                    input.name,
+                    content,
+                    input.content_type,
+                  )
+                {
+                  Ok(saved) -> {
+                    let _ =
+                      approvals.audit_record(
+                        ctx.db,
+                        "operator",
+                        "evidence.attach",
+                        input.name,
+                        "finding/" <> id,
+                      )
+                    json_created(evidence_json(saved))
+                  }
+                  Error(evidence.FindingMissing) -> wisp.not_found()
+                  Error(evidence.NameInvalid) ->
+                    bad_request("evidence name is empty or too long")
+                  Error(evidence.TooLarge(size)) ->
+                    wisp.response(413)
+                    |> wisp.json_body(
+                      "{\"ok\":false,\"error\":\"evidence exceeds "
+                      <> int.to_string(evidence.max_bytes)
+                      <> " bytes (got "
+                      <> int.to_string(size)
+                      <> ")\"}",
+                    )
+                  Error(evidence.WriteFailed) ->
+                    wisp.response(500)
+                    |> wisp.json_body(
+                      "{\"ok\":false,\"error\":\"evidence write failed\"}",
+                    )
+                  Error(evidence.StoreFailed) -> wisp.internal_server_error()
+                }
+            }
+          Error(_) -> bad_request("expected {name, content_b64, content_type?}")
+        }
+      })
+    }
+  }
+}
+
+fn evidence_list(id: String, ctx: Context) -> Response {
+  case int.parse(id) {
+    Error(_) -> bad_request("finding id must be an integer")
+    Ok(finding_id) ->
+      case evidence_store.list_by_finding(ctx.db, finding_id) {
+        Ok(rows) -> json_ok(json.array(rows, evidence_json))
+        Error(_) -> wisp.internal_server_error()
+      }
+  }
+}
+
+fn evidence_download(id: String, evidence_id: String, ctx: Context) -> Response {
+  case int.parse(id), int.parse(evidence_id) {
+    Error(_), _ -> bad_request("finding id must be an integer")
+    _, Error(_) -> bad_request("evidence id must be an integer")
+    Ok(_), Ok(eid) ->
+      case evidence_store.get(ctx.db, eid) {
+        Error(_) -> wisp.internal_server_error()
+        Ok(None) -> wisp.not_found()
+        Ok(Some(record)) -> {
+          let path = evidence.stored_path(ctx.config.data_dir, record)
+          // The stored prefix is the content digest, so serving is
+          // integrity-checked by construction; content type comes from
+          // the catalog row, not the request.
+          wisp.response(200)
+          |> response.set_header("content-type", record.content_type)
+          |> wisp.set_body(wisp.File(path: path, offset: 0, limit: option.None))
+        }
+      }
+  }
+}
+
+fn evidence_json(record: evidence_store.Evidence) -> json.Json {
+  json.object([
+    #("id", json.int(record.id)),
+    #("finding_id", json.int(record.finding_id)),
+    #("name", json.string(record.name)),
+    #("stored_as", json.string(record.stored_as)),
+    #("sha256", json.string(record.sha256)),
+    #("byte_size", json.int(record.byte_size)),
+    #("content_type", json.string(record.content_type)),
+    #("created_at", json.string(record.created_at)),
+    #(
+      "download",
+      json.string(
+        "/api/findings/"
+        <> int.to_string(record.finding_id)
+        <> "/evidence/"
+        <> int.to_string(record.id),
+      ),
+    ),
+  ])
+}
+
+// -- Reports ------------------------------------------------------------------
+
+fn project_report(id: String, ctx: Context) -> Response {
+  case int.parse(id) {
+    Error(_) -> bad_request("project id must be an integer")
+    Ok(project_id) ->
+      case report.markdown(ctx.db, project_id) {
+        Ok(markdown) ->
+          wisp.response(200)
+          |> response.set_header("content-type", "text/markdown; charset=utf-8")
+          |> wisp.string_body(markdown)
+        Error(report.ProjectMissing) -> wisp.not_found()
+        Error(report.DataError(_)) -> wisp.internal_server_error()
+      }
+  }
+}
+
+// -- Sessions -----------------------------------------------------------------
+
+fn show_session(id: String, ctx: Context) -> Response {
+  case int.parse(id) {
+    Error(_) -> bad_request("session id must be an integer")
+    Ok(session_id) ->
+      case tasks.get_session(ctx.db, session_id) {
+        Ok(Some(session)) ->
+          json_ok(
+            json.object([
+              #("id", json.int(session.id)),
+              #("project_id", json.nullable(session.project_id, json.int)),
+              #("title", json.string(session.title)),
+              #("mode", json.string(session.mode)),
+              #("created_at", json.string(session.created_at)),
+            ]),
+          )
+        Ok(None) -> wisp.not_found()
+        Error(_) -> wisp.internal_server_error()
+      }
+  }
+}
+
+fn update_session_mode(id: String, request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, session_mode_input_decoder()) {
+      Ok(mode) ->
+        case int.parse(id), approval.mode_from_string(mode) {
+          Error(_), _ -> bad_request("session id must be an integer")
+          _, Error(_) -> bad_request("mode must be manual|auto|ai")
+          Ok(session_id), Ok(parsed) ->
+            case tasks.get_session(ctx.db, session_id) {
+              Ok(None) -> wisp.not_found()
+              Ok(Some(_)) ->
+                case
+                  tasks.set_session_mode(
+                    ctx.db,
+                    session_id,
+                    approval.mode_to_string(parsed),
+                  )
+                {
+                  Ok(Nil) -> {
+                    let _ =
+                      approvals.audit_record(
+                        ctx.db,
+                        "operator",
+                        "session.mode",
+                        int.to_string(session_id),
+                        approval.mode_to_string(parsed),
+                      )
+                    ok_true()
+                  }
+                  Error(_) -> wisp.internal_server_error()
+                }
+              Error(_) -> wisp.internal_server_error()
+            }
+        }
+      Error(_) -> bad_request("expected {mode}")
     }
   })
 }
@@ -407,11 +656,10 @@ fn create_approval(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, approval_input_decoder()) {
       Ok(input) -> {
-        // Server-side policy: the approval mode is the configured
-        // default, never a caller-chosen value (CWE-915 fix). Callers
-        // who need per-session modes get them with session-scoped
-        // settings in phase 1.
-        let mode = ctx.config.default_approval_mode
+        // Server-side policy (CWE-915 fix): the mode comes from the
+        // session the approval is raised in, else the configured
+        // default — never from the request body.
+        let mode = resolve_approval_mode(ctx, input.session_id)
         case
           approvals.create(
             ctx.db,
@@ -435,9 +683,25 @@ fn create_approval(request: Request, ctx: Context) -> Response {
           Error(_) -> wisp.internal_server_error()
         }
       }
-      Error(_) -> bad_request("expected {command, reason?, project_id?}")
+      Error(_) ->
+        bad_request("expected {command, reason?, project_id?, session_id?}")
     }
   })
+}
+
+fn resolve_approval_mode(ctx: Context, session_id: Option(Int)) -> approval.Mode {
+  case session_id {
+    Some(id) ->
+      case tasks.get_session(ctx.db, id) {
+        Ok(Some(session)) ->
+          case approval.mode_from_string(session.mode) {
+            Ok(mode) -> mode
+            Error(_) -> ctx.config.default_approval_mode
+          }
+        _ -> ctx.config.default_approval_mode
+      }
+    None -> ctx.config.default_approval_mode
+  }
 }
 
 fn decide_approval(id: String, request: Request, ctx: Context) -> Response {
@@ -769,152 +1033,6 @@ fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
       Error(_) -> bad_request("expected {content}")
     }
   })
-}
-
-// -- Input decoders -------------------------------------------------------------
-
-fn project_input_decoder() -> decode.Decoder(#(String, String)) {
-  use name <- decode.field("name", decode.string)
-  use description <- decode.optional_field("description", "", decode.string)
-  decode.success(#(name, description))
-}
-
-fn status_input_decoder() -> decode.Decoder(String) {
-  use status <- decode.field("status", decode.string)
-  decode.success(status)
-}
-
-fn asset_input_decoder() -> decode.Decoder(AssetInput) {
-  use project_id <- decode.field("project_id", decode.int)
-  use kind <- decode.field("kind", decode.string)
-  use value <- decode.field("value", decode.string)
-  use tags <- decode.optional_field("tags", [], decode.list(decode.string))
-  use notes <- decode.optional_field("notes", "", decode.string)
-  decode.success(AssetInput(project_id:, kind:, value:, tags:, notes:))
-}
-
-type AssetInput {
-  AssetInput(
-    project_id: Int,
-    kind: String,
-    value: String,
-    tags: List(String),
-    notes: String,
-  )
-}
-
-fn finding_input_decoder() -> decode.Decoder(FindingInput) {
-  use project_id <- decode.field("project_id", decode.int)
-  use asset_id <- decode.optional_field("asset_id", None, decode.optional(decode.int))
-  use title <- decode.field("title", decode.string)
-  use severity <- decode.optional_field("severity", "info", decode.string)
-  use cvss <- decode.optional_field("cvss", None, decode.optional(decode.float))
-  use evidence <- decode.optional_field("evidence", "{}", decode.string)
-  decode.success(FindingInput(
-    project_id:,
-    asset_id:,
-    title:,
-    severity:,
-    cvss:,
-    evidence:,
-  ))
-}
-
-type FindingInput {
-  FindingInput(
-    project_id: Int,
-    asset_id: Option(Int),
-    title: String,
-    severity: String,
-    cvss: Option(Float),
-    evidence: String,
-  )
-}
-
-fn approval_input_decoder() -> decode.Decoder(ApprovalInput) {
-  use project_id <- decode.optional_field(
-    "project_id",
-    None,
-    decode.optional(decode.int),
-  )
-  use command <- decode.field("command", decode.string)
-  use reason <- decode.optional_field("reason", "", decode.string)
-  decode.success(ApprovalInput(project_id:, command:, reason:))
-}
-
-type ApprovalInput {
-  ApprovalInput(project_id: Option(Int), command: String, reason: String)
-}
-
-fn decision_input_decoder() -> decode.Decoder(String) {
-  use verdict <- decode.field("verdict", decode.string)
-  decode.success(verdict)
-}
-
-fn feed_input_decoder() -> decode.Decoder(#(String, String)) {
-  use name <- decode.field("name", decode.string)
-  use url <- decode.field("url", decode.string)
-  decode.success(#(name, url))
-}
-
-fn fuzz_input_decoder() -> decode.Decoder(FuzzInput) {
-  use raw <- decode.field("raw", decode.string)
-  use tls <- decode.optional_field("tls", False, decode.bool)
-  use project_id <- decode.optional_field(
-    "project_id",
-    None,
-    decode.optional(decode.int),
-  )
-  decode.success(FuzzInput(raw:, tls:, project_id:))
-}
-
-type FuzzInput {
-  FuzzInput(raw: String, tls: Bool, project_id: Option(Int))
-}
-
-fn osint_repo_input_decoder() -> decode.Decoder(OsintRepoInput) {
-  use repo <- decode.field("repo", decode.string)
-  use branch <- decode.optional_field("branch", "main", decode.string)
-  use interval_sec <- decode.optional_field("interval_sec", 3600, decode.int)
-  decode.success(OsintRepoInput(repo:, branch:, interval_sec:))
-}
-
-type OsintRepoInput {
-  OsintRepoInput(repo: String, branch: String, interval_sec: Int)
-}
-
-fn task_input_decoder() -> decode.Decoder(TaskInput) {
-  use project_id <- decode.optional_field(
-    "project_id",
-    None,
-    decode.optional(decode.int),
-  )
-  use kind <- decode.optional_field("kind", "test", decode.string)
-  use prompt <- decode.field("prompt", decode.string)
-  decode.success(TaskInput(project_id:, kind:, prompt:))
-}
-
-type TaskInput {
-  TaskInput(project_id: Option(Int), kind: String, prompt: String)
-}
-
-fn session_input_decoder() -> decode.Decoder(SessionInput) {
-  use project_id <- decode.optional_field(
-    "project_id",
-    None,
-    decode.optional(decode.int),
-  )
-  use title <- decode.optional_field("title", "New session", decode.string)
-  decode.success(SessionInput(project_id:, title:))
-}
-
-type SessionInput {
-  SessionInput(project_id: Option(Int), title: String)
-}
-
-fn chat_message_input_decoder() -> decode.Decoder(String) {
-  use content <- decode.field("content", decode.string)
-  decode.success(content)
 }
 
 // -- Helpers -------------------------------------------------------------------
