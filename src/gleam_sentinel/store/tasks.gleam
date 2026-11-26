@@ -7,7 +7,7 @@
 import gleam/dynamic/decode
 import gleam/option.{type Option}
 import gleam_sentinel/model/task
-import gleam_sentinel/store/projects.{nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
 
 pub fn create_task(

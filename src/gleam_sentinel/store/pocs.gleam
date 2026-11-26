@@ -8,7 +8,7 @@ import gleam/dynamic/decode
 import gleam/option.{type Option}
 import gleam_sentinel/model/asset
 import gleam_sentinel/model/poc
-import gleam_sentinel/store/projects.{nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
 
 pub fn search(

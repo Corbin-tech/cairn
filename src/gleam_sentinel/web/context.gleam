@@ -1,5 +1,5 @@
 //// Shared request context for all web handlers: database handle, config,
-//// and the subjects of the long-running actors.
+//// the API token, and the subjects of the long-running actors.
 
 import gleam/erlang/process.{type Subject}
 import gleam_sentinel/config.{type Config}
@@ -11,6 +11,8 @@ pub type Context {
   Context(
     db: sqlight.Connection,
     config: Config,
+    /// Bearer token required on every non-open `/api` route.
+    api_token: String,
     orchestrator: Subject(orchestrator.Message),
     watcher: Subject(watcher.Message),
   )

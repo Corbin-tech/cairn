@@ -10,7 +10,7 @@ import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam_sentinel/model/approval
-import gleam_sentinel/store/projects.{nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{changed, int_decoder, nil_decoder, unexpected}
 import sqlight
 
 pub fn create(
@@ -78,8 +78,10 @@ pub fn list(
 
 /// Apply a verdict to a pending approval. Returns the updated record, or
 /// `Error(Nil)` when the approval is missing or already decided — callers
-/// translate that into a conflict response. Every successful decision
-/// writes an audit row.
+/// translate that into a conflict response. The update is guarded by
+/// `status = 'pending'` and verified with `changes()`, so exactly one
+/// racing decision wins; the loser sees `Error(Nil)` instead of a
+/// misleading success. Every applied decision writes an audit row.
 pub fn decide(
   connection: sqlight.Connection,
   id: Int,
@@ -102,21 +104,31 @@ pub fn decide(
       ],
       expecting: nil_decoder(),
     )
-  case updated, get(connection, id) {
-    Ok(_), Ok(Some(updated)) -> {
-      // Best-effort: audit rows never block the decision itself.
-      let _ =
-        audit_record(
-          connection,
-          "operator",
-          "approval." <> approval.status_to_string(next_status),
-          "approvals/" <> int.to_string(id),
-          record.command,
-        )
-      Ok(updated)
-    }
-    Ok(_), _ -> Error(Nil)
-    Error(_), _ -> Error(Nil)
+  case updated {
+    Error(_) -> Error(Nil)
+    Ok(_) ->
+      // A zero-row update means another decision won the race: the
+      // stored status never took this verdict, so report failure
+      // rather than a success that contradicts the record.
+      case changed(connection) {
+        Ok(True) ->
+          case get(connection, id) {
+            Ok(Some(applied)) -> {
+              // Best-effort: audit rows never block the decision itself.
+              let _ =
+                audit_record(
+                  connection,
+                  "operator",
+                  "approval." <> approval.status_to_string(next_status),
+                  "approvals/" <> int.to_string(id),
+                  record.command,
+                )
+              Ok(applied)
+            }
+            _ -> Error(Nil)
+          }
+        _ -> Error(Nil)
+      }
   }
 }
 
@@ -209,9 +221,4 @@ fn fetch_last(
     Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
     Error(error) -> Error(error)
   }
-}
-
-fn int_decoder() -> decode.Decoder(Int) {
-  use id <- decode.field(0, decode.int)
-  decode.success(id)
 }

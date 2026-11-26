@@ -18,6 +18,7 @@ import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
 import gleam_sentinel/version
 import gleam_sentinel/web/context.{Context}
+import gleam_sentinel/web/auth
 import gleam_sentinel/web/router
 
 pub fn serve(config: Config) -> Nil {
@@ -36,10 +37,22 @@ pub fn serve(config: Config) -> Nil {
   let assert Ok(orchestrator_subject) = orchestrator.start()
   let assert Ok(watcher_subject) = watcher.start(config.osint_poll_ms)
 
+  let api_token = case auth.ensure_token(config.data_dir) {
+    Ok(token) -> token
+    Error(auth.TokenUnavailable) -> {
+      io.println(
+        "sentinel: could not read or create the API token file "
+        <> auth.token_file_path(config.data_dir),
+      )
+      panic as "api token unavailable"
+    }
+  }
+
   let ctx =
     Context(
       db: connection,
       config: config,
+      api_token: api_token,
       orchestrator: orchestrator_subject,
       watcher: watcher_subject,
     )
@@ -72,6 +85,9 @@ fn banner(config: Config) -> String {
   <> "  osint:     poll every "
   <> int.to_string(config.osint_poll_ms)
   <> "ms (watcher actor)\n"
+  <> "  api token: "
+  <> auth.token_file_path(config.data_dir)
+  <> " (bearer token; see docs/security.md)\n"
   <> "  WARNING: authorized targets only - see docs/security.md\n"
 }
 

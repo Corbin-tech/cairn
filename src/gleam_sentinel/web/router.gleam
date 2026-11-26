@@ -37,6 +37,7 @@ import gleam_sentinel/store/pocs
 import gleam_sentinel/store/projects
 import gleam_sentinel/store/tasks
 import gleam_sentinel/version
+import gleam_sentinel/web/auth
 import gleam_sentinel/web/context.{type Context}
 import sqlight
 import wisp.{type Request, type Response}
@@ -45,7 +46,12 @@ pub fn handle(request: Request, ctx: Context) -> Response {
   use <- wisp.log_request(request)
   use <- wisp.rescue_crashes
   let segments = request.path_segments(request)
-  case request.method, segments {
+  // Bearer-token gate: every route except the open probes requires the
+  // token, so a stray local process cannot drive approvals, deletions
+  // or the fuzz sender.
+  case auth.is_open_route(segments) || auth.authorised(request, ctx.api_token) {
+    True ->
+      case request.method, segments {
     // -- Meta --------------------------------------------------------
     http.Get, [] -> console_page(ctx.config)
     http.Get, ["api", "health"] -> health()
@@ -105,6 +111,12 @@ pub fn handle(request: Request, ctx: Context) -> Response {
       append_chat_message(id, request, ctx)
 
     _, _ -> wisp.not_found()
+      }
+    False ->
+      wisp.response(401)
+      |> wisp.json_body(
+        "{\"ok\":false,\"error\":\"missing or invalid bearer token\"}",
+      )
   }
 }
 
@@ -395,10 +407,11 @@ fn create_approval(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, approval_input_decoder()) {
       Ok(input) -> {
-        let mode = result.unwrap(
-          approval.mode_from_string(input.mode),
-          ctx.config.default_approval_mode,
-        )
+        // Server-side policy: the approval mode is the configured
+        // default, never a caller-chosen value (CWE-915 fix). Callers
+        // who need per-session modes get them with session-scoped
+        // settings in phase 1.
+        let mode = ctx.config.default_approval_mode
         case
           approvals.create(
             ctx.db,
@@ -408,11 +421,21 @@ fn create_approval(request: Request, ctx: Context) -> Response {
             mode,
           )
         {
-          Ok(created) -> json_created(approval.to_json(created))
+          Ok(created) -> {
+            let _ =
+              approvals.audit_record(
+                ctx.db,
+                "operator",
+                "approval.request",
+                input.command,
+                approval.mode_to_string(mode),
+              )
+            json_created(approval.to_json(created))
+          }
           Error(_) -> wisp.internal_server_error()
         }
       }
-      Error(_) -> bad_request("expected {command, reason?, project_id?, mode?}")
+      Error(_) -> bad_request("expected {command, reason?, project_id?}")
     }
   })
 }
@@ -549,7 +572,10 @@ fn list_flows(request: Request, ctx: Context) -> Response {
 
 fn parse_limit(raw: Option(String)) -> Int {
   case raw {
-    Some(text) -> result.unwrap(int.parse(text), 50)
+    Some(text) -> {
+      let parsed = result.unwrap(int.parse(text), 50)
+      int.clamp(parsed, 1, 500)
+    }
     None -> 50
   }
 }
@@ -813,12 +839,11 @@ fn approval_input_decoder() -> decode.Decoder(ApprovalInput) {
   )
   use command <- decode.field("command", decode.string)
   use reason <- decode.optional_field("reason", "", decode.string)
-  use mode <- decode.optional_field("mode", "manual", decode.string)
-  decode.success(ApprovalInput(project_id:, command:, reason:, mode:))
+  decode.success(ApprovalInput(project_id:, command:, reason:))
 }
 
 type ApprovalInput {
-  ApprovalInput(project_id: Option(Int), command: String, reason: String, mode: String)
+  ApprovalInput(project_id: Option(Int), command: String, reason: String)
 }
 
 fn decision_input_decoder() -> decode.Decoder(String) {

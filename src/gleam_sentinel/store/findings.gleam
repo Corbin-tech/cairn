@@ -3,7 +3,7 @@
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/finding
-import gleam_sentinel/store/projects.{nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
 
 pub fn list_by_project(

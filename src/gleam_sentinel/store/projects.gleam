@@ -1,9 +1,9 @@
 //// Store: projects. The exemplar CRUD store — every other store module
 //// follows this layout (query, decode row tuples, return models).
 
-import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/project
+import gleam_sentinel/store/sql.{int_decoder, nil_decoder, unexpected}
 import sqlight
 
 pub fn list(
@@ -94,12 +94,7 @@ pub fn delete(
   }
 }
 
-/// Parameterised statements return rows through `query`, so writes pass a
-/// decoder that no row will ever be decoded with.
-pub fn nil_decoder() -> decode.Decoder(Nil) {
-  decode.success(Nil)
-}
-
+/// Fetch the most recently inserted row (by rowid).
 fn last_inserted_id(connection: sqlight.Connection) -> Result(Int, sqlight.Error) {
   case
     sqlight.query(
@@ -115,11 +110,6 @@ fn last_inserted_id(connection: sqlight.Connection) -> Result(Int, sqlight.Error
   }
 }
 
-fn int_decoder() -> decode.Decoder(Int) {
-  use id <- decode.field(0, decode.int)
-  decode.success(id)
-}
-
 fn fetch_last(
   connection: sqlight.Connection,
 ) -> Result(project.Project, sqlight.Error) {
@@ -132,12 +122,4 @@ fn fetch_last(
       }
     Error(error) -> Error(error)
   }
-}
-
-pub fn unexpected(reason: String) -> sqlight.Error {
-  sqlight.SqlightError(
-    code: sqlight.GenericError,
-    message: reason,
-    offset: -1,
-  )
 }
