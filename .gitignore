@@ -7,8 +7,18 @@ build/
 erl_crash.dump
 *.crash.dump
 
-# Local runtime data (SQLite db, session state)
+# Local runtime data (SQLite db, session state, evidence, token)
 data/
+
+# SQLite database files anywhere in the tree (runtime state, never commit)
+*.db
+*.db-wal
+*.db-shm
+
+# Environment files / secrets
+.env
+.env.*
+!.env.example
 
 # Logs
 *.log

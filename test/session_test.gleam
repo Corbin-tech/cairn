@@ -17,7 +17,8 @@ pub fn session_mode_roundtrip_test() {
   use connection <- sqlight.with_connection(":memory:")
   let assert Ok(Nil) = db.migrate(connection)
 
-  let assert Ok(session_id) = tasks.create_session(connection, None, "Web recon")
+  let assert Ok(session_id) =
+    tasks.create_session(connection, None, "Web recon")
   let assert Ok(Some(session)) = tasks.get_session(connection, session_id)
   session.mode |> should.equal("manual")
 
@@ -43,8 +44,7 @@ pub fn approval_inherits_session_mode_test() {
   use connection <- sqlight.with_connection(":memory:")
   let assert Ok(Nil) = db.migrate(connection)
   let assert Ok(session_id) = tasks.create_session(connection, None, "Recon")
-  let assert Ok(Nil) =
-    tasks.set_session_mode(connection, session_id, "auto")
+  let assert Ok(Nil) = tasks.set_session_mode(connection, session_id, "auto")
 
   // The API resolves an approval's mode from its session (see
   // resolve_approval_mode); verify the store round that resolution

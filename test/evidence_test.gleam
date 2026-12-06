@@ -41,7 +41,15 @@ pub fn save_and_list_roundtrip_test() {
   let assert Ok(Nil) = db.migrate(connection)
   let assert Ok(project) = projects.create(connection, "EV", "")
   let assert Ok(finding_created) =
-    findings.create(connection, project.id, None, "XSS", finding.High, None, "{}")
+    findings.create(
+      connection,
+      project.id,
+      None,
+      "XSS",
+      finding.High,
+      None,
+      "{}",
+    )
 
   let content = bit_array.from_string("proof: admin panel reflected payload")
   let assert Ok(saved) =
@@ -60,13 +68,11 @@ pub fn save_and_list_roundtrip_test() {
   string.length(saved.sha256) |> should.equal(64)
 
   // The file landed where the catalog says.
-  let stored =
-    simplifile.read_bits(evidence.stored_path(data_dir, saved))
+  let stored = simplifile.read_bits(evidence.stored_path(data_dir, saved))
   stored |> should.be_ok
 
   // And the listing finds it.
-  let assert Ok(rows) =
-    findings.list_by_project(connection, project.id)
+  let assert Ok(rows) = findings.list_by_project(connection, project.id)
   rows |> list.length |> should.equal(1)
 
   cleanup()
@@ -75,14 +81,7 @@ pub fn save_and_list_roundtrip_test() {
 pub fn save_rejects_unknown_finding_test() {
   use connection <- sqlight.with_connection(":memory:")
   let assert Ok(Nil) = db.migrate(connection)
-  evidence.save(
-    connection,
-    data_dir,
-    424242,
-    "proof.txt",
-    <<>>,
-    None,
-  )
+  evidence.save(connection, data_dir, 424_242, "proof.txt", <<>>, None)
   |> should.equal(Error(evidence.FindingMissing))
   cleanup()
 }

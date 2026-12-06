@@ -20,11 +20,7 @@ pub fn int_decoder() -> decode.Decoder(Int) {
 /// A `sqlight.Error` carrying a human-readable reason, for states the
 /// database engine has no error code for.
 pub fn unexpected(reason: String) -> sqlight.Error {
-  sqlight.SqlightError(
-    code: sqlight.GenericError,
-    message: reason,
-    offset: -1,
-  )
+  sqlight.SqlightError(code: sqlight.GenericError, message: reason, offset: -1)
 }
 
 /// Did the most recent statement on this connection change any rows?

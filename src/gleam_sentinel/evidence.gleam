@@ -51,14 +51,15 @@ pub fn save(
         Ok(name) ->
           case bit_array.byte_size(content) > max_bytes {
             True -> Error(TooLarge(bit_array.byte_size(content)))
-            False -> save_bytes(
-              connection,
-              data_dir,
-              finding_id,
-              name,
-              content,
-              content_type,
-            )
+            False ->
+              save_bytes(
+                connection,
+                data_dir,
+                finding_id,
+                name,
+                content,
+                content_type,
+              )
           }
       }
   }

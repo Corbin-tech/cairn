@@ -8,15 +8,23 @@ on:
 jobs:
   build:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        otp-version: ["27", "28"]
     steps:
       - uses: actions/checkout@v4
       - uses: erlef/setup-beam@v1
         with:
           gleam-version: "1.19.2"
-          otp-version: "27"
+          otp-version: ${{ matrix.otp-version }}
       - name: Download dependencies
         run: gleam deps download
+      - name: Format check
+        run: gleam format --check
       - name: Type check
         run: gleam check
       - name: Run tests
         run: gleam test
+      - name: Coverage
+        run: escript scripts/coverage.escript

@@ -40,7 +40,10 @@ pub fn start() -> Result(Subject(Message), actor.StartError) {
   }
 }
 
-fn handle_message(state: State, message: Message) -> actor.Next(State, Message) {
+fn handle_message(
+  state: State,
+  message: Message,
+) -> actor.Next(State, Message) {
   case message {
     Enqueue(prompt) -> {
       // Stub executor. The agent runtime replaces the body of this
@@ -48,14 +51,27 @@ fn handle_message(state: State, message: Message) -> actor.Next(State, Message) 
       // exercise the model on every enqueue.
       case stub_run(prompt) {
         task.Completed ->
-          actor.continue(State(state.runs + 1, state.completed + 1, state.failed))
-        _ -> actor.continue(State(state.runs + 1, state.completed, state.failed + 1))
+          actor.continue(State(
+            state.runs + 1,
+            state.completed + 1,
+            state.failed,
+          ))
+        _ ->
+          actor.continue(State(
+            state.runs + 1,
+            state.completed,
+            state.failed + 1,
+          ))
       }
     }
     GetSnapshot(reply_with) -> {
       process.send(
         reply_with,
-        Snapshot(runs: state.runs, completed: state.completed, failed: state.failed),
+        Snapshot(
+          runs: state.runs,
+          completed: state.completed,
+          failed: state.failed,
+        ),
       )
       actor.continue(state)
     }

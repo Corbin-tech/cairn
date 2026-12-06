@@ -1,0 +1,234 @@
+//// HTTP-layer tests: drive `router.handle` with simulated requests
+//// (`wisp/simulate`) against a `:memory:` SQLite database, with the real
+//// orchestrator/watcher actors wired into the shared `Context`.
+
+import gleam/dynamic/decode
+import gleam/http
+import gleam/int
+import gleam/json
+import gleam/list
+import gleam/option.{None, Some}
+import gleam/string
+import gleam_sentinel/config
+import gleam_sentinel/db
+import gleam_sentinel/model/approval
+import gleam_sentinel/model/flow
+import gleam_sentinel/orchestrator
+import gleam_sentinel/osint/watcher
+import gleam_sentinel/store/flows
+import gleam_sentinel/web/context.{type Context}
+import gleam_sentinel/web/router
+import gleeunit/should
+import sqlight
+import wisp
+import wisp/simulate
+
+const token = "router-test-token-0123456789"
+
+fn test_context(connection: sqlight.Connection) -> Context {
+  let assert Ok(orchestrator_subject) = orchestrator.start()
+  // One-hour interval: the watcher never fires during a test run.
+  let assert Ok(watcher_subject) = watcher.start(3_600_000)
+  context.Context(
+    db: connection,
+    config: config.Config(
+      host: "127.0.0.1",
+      port: 7900,
+      data_dir: "tmp-router-test",
+      db_path: ":memory:",
+      osint_poll_ms: 3_600_000,
+      default_approval_mode: approval.Manual,
+    ),
+    api_token: token,
+    orchestrator: orchestrator_subject,
+    watcher: watcher_subject,
+  )
+}
+
+fn authed(request: wisp.Request) -> wisp.Request {
+  simulate.header(request, "authorization", "Bearer " <> token)
+}
+
+fn body_contains(response: wisp.Response, needle: String) -> Bool {
+  string.contains(simulate.read_body(response), needle)
+}
+
+fn json_array_length(body: String) -> Int {
+  let assert Ok(rows) =
+    json.parse(from: body, using: decode.list(decode.dynamic))
+  list.length(rows)
+}
+
+pub fn unauthenticated_api_returns_401_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+
+  let missing = router.handle(simulate.request(http.Get, "/api/projects"), ctx)
+  missing.status |> should.equal(401)
+  body_contains(missing, "missing or invalid bearer token") |> should.be_true
+
+  let wrong =
+    simulate.request(http.Get, "/api/projects")
+    |> simulate.header("authorization", "Bearer not-the-token")
+  router.handle(wrong, ctx).status |> should.equal(401)
+}
+
+pub fn open_routes_answer_without_token_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+
+  let health = router.handle(simulate.request(http.Get, "/api/health"), ctx)
+  health.status |> should.equal(200)
+  body_contains(health, "\"status\":\"ok\"") |> should.be_true
+
+  let version = router.handle(simulate.request(http.Get, "/api/version"), ctx)
+  version.status |> should.equal(200)
+  body_contains(version, "\"phase\":\"phase 1\"") |> should.be_true
+
+  let console = router.handle(simulate.request(http.Get, "/"), ctx)
+  console.status |> should.equal(200)
+  body_contains(console, "<html lang=\"en\">") |> should.be_true
+  body_contains(console, "<title>") |> should.be_true
+}
+
+pub fn project_crud_round_trip_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+
+  // Create.
+  let create =
+    simulate.request(http.Post, "/api/projects")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("name", json.string("Demo")),
+        #("description", json.string("example.com engagement")),
+      ]),
+    )
+  let created = router.handle(create, ctx)
+  created.status |> should.equal(201)
+  body_contains(created, "Demo") |> should.be_true
+
+  // List + show.
+  let list =
+    router.handle(simulate.request(http.Get, "/api/projects") |> authed, ctx)
+  list.status |> should.equal(200)
+  body_contains(list, "Demo") |> should.be_true
+
+  let show =
+    router.handle(simulate.request(http.Get, "/api/projects/1") |> authed, ctx)
+  show.status |> should.equal(200)
+  body_contains(show, "\"status\":\"active\"") |> should.be_true
+
+  // Dashboard exercises the orchestrator actor through the router.
+  let dashboard =
+    router.handle(
+      simulate.request(http.Get, "/api/projects/1/dashboard") |> authed,
+      ctx,
+    )
+  dashboard.status |> should.equal(200)
+  body_contains(dashboard, "open_findings_by_severity") |> should.be_true
+
+  // Patch status, then confirm it persisted.
+  let patch =
+    simulate.request(http.Patch, "/api/projects/1")
+    |> authed
+    |> simulate.json_body(json.object([#("status", json.string("paused"))]))
+  router.handle(patch, ctx).status |> should.equal(200)
+  let shown_again =
+    router.handle(simulate.request(http.Get, "/api/projects/1") |> authed, ctx)
+  body_contains(shown_again, "\"status\":\"paused\"") |> should.be_true
+
+  // Delete, then 404.
+  let delete =
+    router.handle(
+      simulate.request(http.Delete, "/api/projects/1") |> authed,
+      ctx,
+    )
+  delete.status |> should.equal(200)
+  let gone =
+    router.handle(simulate.request(http.Get, "/api/projects/1") |> authed, ctx)
+  gone.status |> should.equal(404)
+}
+
+pub fn decide_once_returns_409_on_second_decision_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+
+  let create =
+    simulate.request(http.Post, "/api/approvals")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("command", json.string("nmap -sV example.com")),
+        #("reason", json.string("demo engagement")),
+      ]),
+    )
+  router.handle(create, ctx).status |> should.equal(201)
+
+  let decide = fn() {
+    simulate.request(http.Post, "/api/approvals/1/decision")
+    |> authed
+    |> simulate.json_body(json.object([#("verdict", json.string("approve"))]))
+    |> router.handle(ctx)
+  }
+
+  let first = decide()
+  first.status |> should.equal(200)
+  body_contains(first, "\"ok\":true") |> should.be_true
+
+  // The decision state machine is one-way: a second decision conflicts.
+  decide().status |> should.equal(409)
+}
+
+pub fn flows_limit_is_clamped_to_1_500_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+
+  let record_one = fn(n: Int) {
+    let assert Ok(_) =
+      flows.record(
+        connection,
+        None,
+        flow.Fuzz,
+        "GET",
+        "http://example.com/" <> int.to_string(n),
+        Some(200),
+        "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n",
+        Some("HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+      )
+    Nil
+  }
+  record_one(1)
+  record_one(2)
+  record_one(3)
+
+  let get = fn(query: String) {
+    router.handle(
+      simulate.request(http.Get, "/api/flows" <> query) |> authed,
+      ctx,
+    )
+  }
+
+  // No limit: default 50 — all three rows come back.
+  let default = get("")
+  default.status |> should.equal(200)
+  json_array_length(simulate.read_body(default)) |> should.equal(3)
+
+  // limit=0 clamps up to 1.
+  let zero = get("?limit=0")
+  json_array_length(simulate.read_body(zero)) |> should.equal(1)
+
+  // limit=2 passes through.
+  let two = get("?limit=2")
+  json_array_length(simulate.read_body(two)) |> should.equal(2)
+
+  // limit=99999 clamps down to 500; only 3 rows exist.
+  let huge = get("?limit=99999")
+  json_array_length(simulate.read_body(huge)) |> should.equal(3)
+}

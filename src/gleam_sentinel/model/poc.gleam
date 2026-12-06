@@ -5,7 +5,9 @@ import gleam/dynamic/decode
 import gleam/json
 import gleam/option.{type Option}
 import gleam_sentinel/model/asset
-import gleam_sentinel/model/finding.{type Severity, severity_from_string, severity_to_string}
+import gleam_sentinel/model/finding.{
+  type Severity, severity_from_string, severity_to_string,
+}
 
 pub type Poc {
   Poc(

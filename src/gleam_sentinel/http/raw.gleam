@@ -10,7 +10,9 @@
 //// bodies survive capture once the MITM proxy runs on raw sockets
 //// (phase 3) — the store keeps the exact bytes at that point.
 
-import gleam/http.{type Method, Connect, Delete, Get, Head, Options, Patch, Post, Put, Trace}
+import gleam/http.{
+  type Method, Connect, Delete, Get, Head, Options, Patch, Post, Put, Trace,
+}
 import gleam/http/request.{type Request}
 import gleam/http/response.{type Response}
 import gleam/int
@@ -46,18 +48,16 @@ pub fn parse_request(raw: String) -> Result(Request(String), ParseError) {
       use host <- result.try(find_host(header_lines))
       use headers <- result.try(parse_headers(header_lines))
       let #(path, query) = split_target(target)
-      Ok(
-        request.Request(
-          method: method,
-          headers: headers,
-          body: body,
-          scheme: http.Http,
-          host: host,
-          port: None,
-          path: path,
-          query: query,
-        ),
-      )
+      Ok(request.Request(
+        method: method,
+        headers: headers,
+        body: body,
+        scheme: http.Http,
+        host: host,
+        port: None,
+        path: path,
+        query: query,
+      ))
     }
   }
 }
@@ -142,7 +142,9 @@ fn is_header(name: String) -> fn(String) -> Bool {
   }
 }
 
-fn parse_headers(lines: List(String)) -> Result(List(#(String, String)), ParseError) {
+fn parse_headers(
+  lines: List(String),
+) -> Result(List(#(String, String)), ParseError) {
   lines
   |> list.try_map(fn(line) { parse_header(line) })
 }

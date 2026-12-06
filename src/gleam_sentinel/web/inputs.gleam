@@ -51,11 +51,7 @@ pub type SessionInput {
 }
 
 pub type EvidenceInput {
-  EvidenceInput(
-    name: String,
-    content_b64: String,
-    content_type: Option(String),
-  )
+  EvidenceInput(name: String, content_b64: String, content_type: Option(String))
 }
 
 pub fn project_input_decoder() -> decode.Decoder(#(String, String)) {
@@ -80,10 +76,18 @@ pub fn asset_input_decoder() -> decode.Decoder(AssetInput) {
 
 pub fn finding_input_decoder() -> decode.Decoder(FindingInput) {
   use project_id <- decode.field("project_id", decode.int)
-  use asset_id <- decode.optional_field("asset_id", option.None, decode.optional(decode.int))
+  use asset_id <- decode.optional_field(
+    "asset_id",
+    option.None,
+    decode.optional(decode.int),
+  )
   use title <- decode.field("title", decode.string)
   use severity <- decode.optional_field("severity", "info", decode.string)
-  use cvss <- decode.optional_field("cvss", option.None, decode.optional(decode.float))
+  use cvss <- decode.optional_field(
+    "cvss",
+    option.None,
+    decode.optional(decode.float),
+  )
   use evidence <- decode.optional_field("evidence", "{}", decode.string)
   decode.success(FindingInput(
     project_id:,

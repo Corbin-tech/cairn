@@ -7,19 +7,19 @@ import gleam/crypto
 import gleam/erlang/process
 import gleam/int
 import gleam/io
-import mist
-import simplifile
-import sqlight
-import wisp
-import wisp/wisp_mist
 import gleam_sentinel/config.{type Config}
 import gleam_sentinel/db
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
 import gleam_sentinel/version
-import gleam_sentinel/web/context.{Context}
 import gleam_sentinel/web/auth
+import gleam_sentinel/web/context.{Context}
 import gleam_sentinel/web/router
+import mist
+import simplifile
+import sqlight
+import wisp
+import wisp/wisp_mist
 
 pub fn serve(config: Config) -> Nil {
   let _ = simplifile.create_directory_all(config.data_dir)
@@ -72,7 +72,12 @@ pub fn serve(config: Config) -> Nil {
 }
 
 fn banner(config: Config) -> String {
-  "  " <> version.app_name <> " " <> version.version <> " (" <> version.phase
+  "  "
+  <> version.app_name
+  <> " "
+  <> version.version
+  <> " ("
+  <> version.phase
   <> ")\n"
   <> "  console:   http://"
   <> config.host

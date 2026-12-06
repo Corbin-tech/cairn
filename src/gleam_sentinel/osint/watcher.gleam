@@ -39,7 +39,8 @@ pub fn start(interval_ms: Int) -> Result(Subject(Message), actor.StartError) {
 
 fn initialise(
   interval_ms: Int,
-) -> fn(Subject(Message)) -> Result(actor.Initialised(State, Message, Subject(Message)), String) {
+) -> fn(Subject(Message)) ->
+  Result(actor.Initialised(State, Message, Subject(Message)), String) {
   fn(subject: Subject(Message)) {
     process.send_after(subject, interval_ms, Poll)
     let state = State(subject:, polls: 0, watching: 0, interval_ms:)
@@ -47,7 +48,10 @@ fn initialise(
   }
 }
 
-fn handle_message(state: State, message: Message) -> actor.Next(State, Message) {
+fn handle_message(
+  state: State,
+  message: Message,
+) -> actor.Next(State, Message) {
   case message {
     Poll -> {
       // Phase 5 replaces this no-op body with the provider poll.
@@ -56,7 +60,10 @@ fn handle_message(state: State, message: Message) -> actor.Next(State, Message) 
       actor.continue(State(..state, polls: state.polls + 1))
     }
     GetStatus(reply_with) -> {
-      process.send(reply_with, Status(polls: state.polls, watching: state.watching))
+      process.send(
+        reply_with,
+        Status(polls: state.polls, watching: state.watching),
+      )
       actor.continue(state)
     }
   }

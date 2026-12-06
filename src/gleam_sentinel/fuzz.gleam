@@ -54,7 +54,9 @@ pub fn send(
 /// Send a parsed request and return the client response. hackney handles
 /// HTTP/1.1 and connection reuse; a byte-exact raw-socket sender lands
 /// with the MITM work (phase 3), which needs fidelity for WAF evasions.
-pub fn send_request(request: Request(String)) -> Result(Response(String), SendError) {
+pub fn send_request(
+  request: Request(String),
+) -> Result(Response(String), SendError) {
   case hackney.send(request) {
     Ok(response) -> Ok(response)
     Error(_) -> Error(Backend("hackney"))

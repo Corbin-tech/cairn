@@ -68,6 +68,6 @@ Supervision: actors start unsupervised in the scaffold (`let assert Ok(...)` in 
 
 ## Security posture of the scaffold itself
 
-- Console binds `127.0.0.1` by default; no authentication yet (phase 2: token auth + TOTP in settings).
+- Console binds `127.0.0.1` by default. Authentication is the bearer-token gate in `web/auth.gleam`: every `/api` route except the open probes (`/api/health`, `/api/version`, the console page) requires `Authorization: Bearer <token>`. The comparison is constant-time (`crypto.secure_compare` over the raw bytes) and fails closed on an empty configured token. The token comes from `SENTINEL_TOKEN`, or is generated on first boot into `data/sentinel.token` with owner-only permissions (0600). Phase 2 replaces this static token with user accounts, sessions and TOTP.
 - Secret key base is generated per boot (fine while there are no cookies to keep; becomes persistent in phase 2).
 - The DB runs with WAL; the data directory is the trust boundary for now — keep one per engagement.

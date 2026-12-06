@@ -132,7 +132,9 @@ pub fn decoder() -> decode.Decoder(Evidence) {
   ))
 }
 
-fn fetch_last(connection: sqlight.Connection) -> Result(Evidence, sqlight.Error) {
+fn fetch_last(
+  connection: sqlight.Connection,
+) -> Result(Evidence, sqlight.Error) {
   case
     sqlight.query(
       "select last_insert_rowid()",
@@ -144,7 +146,8 @@ fn fetch_last(connection: sqlight.Connection) -> Result(Evidence, sqlight.Error)
     Ok([id]) ->
       case get(connection, id) {
         Ok(Some(found)) -> Ok(found)
-        Ok(None) -> Error(unexpected("inserted evidence could not be read back"))
+        Ok(None) ->
+          Error(unexpected("inserted evidence could not be read back"))
         Error(error) -> Error(error)
       }
     Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))

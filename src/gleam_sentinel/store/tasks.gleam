@@ -88,7 +88,13 @@ fn fetch_last_task(
 // -- Chat sessions --
 
 pub type ChatMessage {
-  ChatMessage(id: Int, session_id: Int, role: String, content: String, created_at: String)
+  ChatMessage(
+    id: Int,
+    session_id: Int,
+    role: String,
+    content: String,
+    created_at: String,
+  )
 }
 
 /// A chat session row, including the session-scoped approval mode
@@ -242,13 +248,7 @@ fn message_decoder() -> decode.Decoder(ChatMessage) {
   use role <- decode.field(2, decode.string)
   use content <- decode.field(3, decode.string)
   use created_at <- decode.field(4, decode.string)
-  decode.success(ChatMessage(
-    id:,
-    session_id:,
-    role:,
-    content:,
-    created_at:,
-  ))
+  decode.success(ChatMessage(id:, session_id:, role:, content:, created_at:))
 }
 
 fn int_decoder() -> decode.Decoder(Int) {

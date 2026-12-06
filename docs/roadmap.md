@@ -2,7 +2,7 @@
 
 The scaffold intentionally includes a typed home for every reference-system capability. Phases are ordered so each builds on the last and stays independently useful.
 
-## Phase 0 — Scaffold (this commit)
+## Phase 0 — Scaffold (done)
 
 Done:
 - Project layout, manifest, SQLite schema + migration runner, CI.
@@ -11,7 +11,8 @@ Done:
 - Actor layer: orchestrator queue (stub executor), OSINT watcher (self-scheduling no-op poll).
 - Web API: all resource routes; project→asset→finding→dashboard→approval→audit vertical slice verified end to end; WebFuzz send verified against a live host.
 - Raw HTTP parser + renderer with tests; chat + tool-registry contracts in `agent.gleam`.
-- 30 passing tests.
+- API bearer-token gate (`web/auth.gleam`): every `/api` route except `health`, `version` and the console page requires `Authorization: Bearer <token>` — constant-time compare, fail-closed on an empty token; the token comes from `SENTINEL_TOKEN` or is generated on first boot into `data/sentinel.token` (0600).
+- 58 passing tests.
 
 ## Phase 1 — Core CRUD + report polish (done)
 
@@ -22,10 +23,10 @@ Done:
 - Session-scoped approval mode: `GET`/`PATCH /api/sessions/:id` (`manual|auto|ai`); approval requests carrying a `session_id` inherit the session's mode server-side — callers never set a mode.
 - Exit criteria met: an engagement can be recorded (findings, evidence, review workflow) and exported without touching the DB manually.
 
-## Phase 2 — Console UI + auth
+## Phase 2 — Console UI + user auth
 
-- Servestatic web UI (single-page, no build step yet: hand-rolled or htmx-style) on top of the existing API; console page becomes the dashboard.
-- Token authentication for the API; secret key persisted under `data/`; user bootstrap flow on first run (hashed credentials in `users` table).
+- Serve a static web UI (single-page, no build step yet: hand-rolled or htmx-style) on top of the existing API; the console placeholder page becomes the dashboard.
+- User accounts for the console: hashed credentials in a `users` table, first-run bootstrap flow, secret key persisted under `data/`. The phase-1 static bearer token (`web/auth.gleam`) remains as the machine-to-machine gate.
 - Exit criteria: a second operator can use the tool without curl.
 
 ## Phase 3 — MITM

@@ -69,24 +69,30 @@ pub fn is_open_route(segments: List(String)) -> Bool {
 }
 
 /// Does this request carry the expected bearer token? The comparison is
-/// constant-time over the raw bytes.
+/// constant-time over the raw bytes, and fails closed: an empty configured
+/// token never authenticates (two empty binaries would otherwise compare
+/// equal).
 pub fn authorised(request: Request(_), token: String) -> Bool {
-  case request.get_header(request, "authorization") {
-    Ok(header) -> {
-      case string.split_once(string.trim(header), " ") {
-        Ok(#(scheme, value)) ->
-          case string.lowercase(scheme) {
-            "bearer" ->
-              crypto.secure_compare(
-                bit_array.from_string(string.trim(value)),
-                bit_array.from_string(token),
-              )
-            _ -> False
+  case string.is_empty(token) {
+    True -> False
+    False ->
+      case request.get_header(request, "authorization") {
+        Ok(header) -> {
+          case string.split_once(string.trim(header), " ") {
+            Ok(#(scheme, value)) ->
+              case string.lowercase(scheme) {
+                "bearer" ->
+                  crypto.secure_compare(
+                    bit_array.from_string(string.trim(value)),
+                    bit_array.from_string(token),
+                  )
+                _ -> False
+              }
+            Error(_) -> False
           }
+        }
         Error(_) -> False
       }
-    }
-    Error(_) -> False
   }
 }
 

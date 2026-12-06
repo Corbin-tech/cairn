@@ -2,9 +2,9 @@
 
 An authorized-penetration-testing agent console, written in [Gleam](https://gleam.run) on the BEAM — a from-scratch system inspired by zgsfsec's [Full-Chain-Sentinel-System](https://github.com/zgsfsec/Full-Chain-Sentinel-System) (中文: 全链哨兵).
 
-> **Authorized targets only.** Sentinel exists to support penetration testing of systems you have written authorization to test. Read [`docs/security.md`](docs/security.md) before running it.
+> **Authorized targets only.** Sentinel exists to support penetration testing of systems you have written authorization to test. Read [`docs/security.md`](docs/security.md) before running it. Found a vulnerability in Sentinel itself? Report it privately per [`SECURITY.md`](SECURITY.md).
 
-**Status: scaffold (phase 0).** The application compiles, its tests pass, a vertical slice (project → asset → finding → dashboard → approval → audit) works end to end over JSON, and every remaining subsystem has a typed home with a documented next phase. See [`docs/roadmap.md`](docs/roadmap.md).
+**Status: Phase 1 complete; static bearer token now, user accounts in phase 2.** The application compiles, its 58 tests pass, a vertical slice (project → asset → finding → dashboard → approval → audit) works end to end over JSON, and every remaining subsystem has a typed home with a documented next phase. See [`docs/roadmap.md`](docs/roadmap.md).
 
 ## Feature map (reference system → this project)
 
@@ -93,6 +93,18 @@ GET    /api/sessions/:id/messages / POST /api/sessions/:id/messages
 GET    /api/pocs?q=cve-2021  /  GET|POST /api/poc-feeds
 ```
 
+## Demo walkthrough (example.com only)
+
+Screenshots captured from a local demo instance seeded exclusively with `example.com` (RFC 2606) data:
+
+![Console landing page](docs/screenshots/console.png)
+
+![`GET /api/projects` with the bearer token](docs/screenshots/api-projects.png)
+
+![`GET /api/projects` without a token returns 401](docs/screenshots/api-401.png)
+
+The console placeholder is already a semantic, accessible page — `lang`, landmarks, skip link, one `h1`, scoped table headers, visible `:focus-visible` rings, ≥ 4.5:1 text contrast and a `prefers-reduced-motion`-safe stylesheet — and the impeccable detector (`detect --json`) reports no anti-patterns on the served HTML.
+
 ## Repository layout
 
 ```text
@@ -113,7 +125,7 @@ src/gleam_sentinel/
   report.gleam                     markdown engagement report builder
   http/raw.gleam                   raw HTTP text <-> gleam/http request/response
   mitm.gleam                       MITM service stub (phase 3 plan recorded)
-test/                              gleeunit suites (auth, workflow, evidence, report, db, raw http)
+test/                              gleeunit suites (auth, router, workflow, evidence, report, db, raw http, sessions, model, approvals)
 docs/                              architecture, roadmap, security
 ```
 

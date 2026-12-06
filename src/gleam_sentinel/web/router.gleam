@@ -29,8 +29,8 @@ import gleam_sentinel/model/flow
 import gleam_sentinel/model/poc
 import gleam_sentinel/model/project
 import gleam_sentinel/model/task as task_model
-import gleam_sentinel/osint/watcher
 import gleam_sentinel/orchestrator
+import gleam_sentinel/osint/watcher
 import gleam_sentinel/report
 import gleam_sentinel/store/approvals
 import gleam_sentinel/store/assets
@@ -64,73 +64,79 @@ pub fn handle(request: Request, ctx: Context) -> Response {
   case auth.is_open_route(segments) || auth.authorised(request, ctx.api_token) {
     True ->
       case request.method, segments {
-    // -- Meta --------------------------------------------------------
-    http.Get, [] -> console_page(ctx.config)
-    http.Get, ["api", "health"] -> health()
-    http.Get, ["api", "version"] -> json_ok(version_payload())
-    http.Get, ["api", "console"] -> console_page(ctx.config)
+        // -- Meta --------------------------------------------------------
+        http.Get, [] -> console_page(ctx.config)
+        http.Get, ["api", "health"] -> health()
+        http.Get, ["api", "version"] -> json_ok(version_payload())
+        http.Get, ["api", "console"] -> console_page(ctx.config)
 
-    // -- Projects ------------------------------------------------------
-    http.Get, ["api", "projects"] -> list_projects(ctx)
-    http.Post, ["api", "projects"] -> create_project(request, ctx)
-    http.Get, ["api", "projects", id] -> show_project(id, ctx)
-    http.Patch, ["api", "projects", id] -> set_project_status(id, request, ctx)
-    http.Delete, ["api", "projects", id] -> delete_project(id, ctx)
-    http.Get, ["api", "projects", id, "dashboard"] -> project_dashboard(id, ctx)
-    http.Get, ["api", "projects", id, "report.md"] -> project_report(id, ctx)
+        // -- Projects ------------------------------------------------------
+        http.Get, ["api", "projects"] -> list_projects(ctx)
+        http.Post, ["api", "projects"] -> create_project(request, ctx)
+        http.Get, ["api", "projects", id] -> show_project(id, ctx)
+        http.Patch, ["api", "projects", id] ->
+          set_project_status(id, request, ctx)
+        http.Delete, ["api", "projects", id] -> delete_project(id, ctx)
+        http.Get, ["api", "projects", id, "dashboard"] ->
+          project_dashboard(id, ctx)
+        http.Get, ["api", "projects", id, "report.md"] ->
+          project_report(id, ctx)
 
-    // -- Assets ---------------------------------------------------------
-    http.Get, ["api", "assets"] -> list_assets(request, ctx)
-    http.Post, ["api", "assets"] -> create_asset(request, ctx)
+        // -- Assets ---------------------------------------------------------
+        http.Get, ["api", "assets"] -> list_assets(request, ctx)
+        http.Post, ["api", "assets"] -> create_asset(request, ctx)
 
-    // -- Findings --------------------------------------------------
-    http.Get, ["api", "findings"] -> list_findings(request, ctx)
-    http.Post, ["api", "findings"] -> create_finding(request, ctx)
-    http.Patch, ["api", "findings", id] -> set_finding_status(id, request, ctx)
-    http.Get, ["api", "findings", id, "evidence"] -> evidence_list(id, ctx)
-    http.Post, ["api", "findings", id, "evidence"] ->
-      evidence_upload(id, request, ctx)
-    http.Get, ["api", "findings", id, "evidence", evidence_id] ->
-      evidence_download(id, evidence_id, ctx)
+        // -- Findings --------------------------------------------------
+        http.Get, ["api", "findings"] -> list_findings(request, ctx)
+        http.Post, ["api", "findings"] -> create_finding(request, ctx)
+        http.Patch, ["api", "findings", id] ->
+          set_finding_status(id, request, ctx)
+        http.Get, ["api", "findings", id, "evidence"] -> evidence_list(id, ctx)
+        http.Post, ["api", "findings", id, "evidence"] ->
+          evidence_upload(id, request, ctx)
+        http.Get, ["api", "findings", id, "evidence", evidence_id] ->
+          evidence_download(id, evidence_id, ctx)
 
-    // -- Approvals + audit -------------------------------------------
-    http.Get, ["api", "approvals"] -> list_approvals(ctx)
-    http.Post, ["api", "approvals"] -> create_approval(request, ctx)
-    http.Post, ["api", "approvals", id, "decision"] ->
-      decide_approval(id, request, ctx)
-    http.Get, ["api", "audit"] -> list_audit(ctx)
+        // -- Approvals + audit -------------------------------------------
+        http.Get, ["api", "approvals"] -> list_approvals(ctx)
+        http.Post, ["api", "approvals"] -> create_approval(request, ctx)
+        http.Post, ["api", "approvals", id, "decision"] ->
+          decide_approval(id, request, ctx)
+        http.Get, ["api", "audit"] -> list_audit(ctx)
 
-    // -- POC library -----------------------------------------------
-    http.Get, ["api", "pocs"] -> list_pocs(request, ctx)
-    http.Get, ["api", "poc-feeds"] -> list_poc_feeds(ctx)
-    http.Post, ["api", "poc-feeds"] -> create_poc_feed(request, ctx)
+        // -- POC library -----------------------------------------------
+        http.Get, ["api", "pocs"] -> list_pocs(request, ctx)
+        http.Get, ["api", "poc-feeds"] -> list_poc_feeds(ctx)
+        http.Post, ["api", "poc-feeds"] -> create_poc_feed(request, ctx)
 
-    // -- WebFuzz + flows + MITM ---------------------------------------
-    http.Post, ["api", "fuzz", "send"] -> fuzz_send(request, ctx)
-    http.Get, ["api", "flows"] -> list_flows(request, ctx)
-    http.Get, ["api", "mitm"] -> json_ok(mitm.status_json())
+        // -- WebFuzz + flows + MITM ---------------------------------------
+        http.Post, ["api", "fuzz", "send"] -> fuzz_send(request, ctx)
+        http.Get, ["api", "flows"] -> list_flows(request, ctx)
+        http.Get, ["api", "mitm"] -> json_ok(mitm.status_json())
 
-    // -- OSINT --------------------------------------------------------
-    http.Get, ["api", "osint", "repos"] -> list_osint_repos(ctx)
-    http.Post, ["api", "osint", "repos"] -> add_osint_repo(request, ctx)
-    http.Get, ["api", "osint", "repos", id, "events"] -> osint_events(id, ctx)
-    http.Get, ["api", "osint", "status"] -> osint_status(ctx)
+        // -- OSINT --------------------------------------------------------
+        http.Get, ["api", "osint", "repos"] -> list_osint_repos(ctx)
+        http.Post, ["api", "osint", "repos"] -> add_osint_repo(request, ctx)
+        http.Get, ["api", "osint", "repos", id, "events"] ->
+          osint_events(id, ctx)
+        http.Get, ["api", "osint", "status"] -> osint_status(ctx)
 
-    // -- Orchestrator + tasks ---------------------------------------
-    http.Get, ["api", "orchestrator"] -> orchestrator_status(ctx)
-    http.Get, ["api", "tasks"] -> list_tasks(ctx)
-    http.Post, ["api", "tasks"] -> create_task(request, ctx)
+        // -- Orchestrator + tasks ---------------------------------------
+        http.Get, ["api", "orchestrator"] -> orchestrator_status(ctx)
+        http.Get, ["api", "tasks"] -> list_tasks(ctx)
+        http.Post, ["api", "tasks"] -> create_task(request, ctx)
 
-    // -- Agent + chat sessions ---------------------------------------
-    http.Get, ["api", "agent", "tools"] -> agent_tools()
-    http.Post, ["api", "sessions"] -> create_chat_session(request, ctx)
-    http.Get, ["api", "sessions", id] -> show_session(id, ctx)
-    http.Patch, ["api", "sessions", id] -> update_session_mode(id, request, ctx)
-    http.Get, ["api", "sessions", id, "messages"] -> chat_messages(id, ctx)
-    http.Post, ["api", "sessions", id, "messages"] ->
-      append_chat_message(id, request, ctx)
+        // -- Agent + chat sessions ---------------------------------------
+        http.Get, ["api", "agent", "tools"] -> agent_tools()
+        http.Post, ["api", "sessions"] -> create_chat_session(request, ctx)
+        http.Get, ["api", "sessions", id] -> show_session(id, ctx)
+        http.Patch, ["api", "sessions", id] ->
+          update_session_mode(id, request, ctx)
+        http.Get, ["api", "sessions", id, "messages"] -> chat_messages(id, ctx)
+        http.Post, ["api", "sessions", id, "messages"] ->
+          append_chat_message(id, request, ctx)
 
-    _, _ -> wisp.not_found()
+        _, _ -> wisp.not_found()
       }
     False ->
       wisp.response(401)
@@ -395,7 +401,8 @@ fn create_finding(request: Request, ctx: Context) -> Response {
               }
               Error(_) -> wisp.internal_server_error()
             }
-          Error(_) -> bad_request("severity must be info|low|medium|high|critical")
+          Error(_) ->
+            bad_request("severity must be info|low|medium|high|critical")
         }
       Error(_) ->
         bad_request("expected {project_id, title, severity?, cvss?, evidence?}")
@@ -431,7 +438,10 @@ fn set_finding_status(id: String, request: Request, ctx: Context) -> Response {
                     json.object([
                       #("ok", json.bool(False)),
                       #("error", json.string("invalid status transition")),
-                      #("current", json.string(finding.status_to_string(current))),
+                      #(
+                        "current",
+                        json.string(finding.status_to_string(current)),
+                      ),
                       #(
                         "requested",
                         json.string(finding.status_to_string(requested)),
@@ -521,7 +531,11 @@ fn evidence_list(id: String, ctx: Context) -> Response {
   }
 }
 
-fn evidence_download(id: String, evidence_id: String, ctx: Context) -> Response {
+fn evidence_download(
+  id: String,
+  evidence_id: String,
+  ctx: Context,
+) -> Response {
   case int.parse(id), int.parse(evidence_id) {
     Error(_), _ -> bad_request("finding id must be an integer")
     _, Error(_) -> bad_request("evidence id must be an integer")
@@ -689,7 +703,10 @@ fn create_approval(request: Request, ctx: Context) -> Response {
   })
 }
 
-fn resolve_approval_mode(ctx: Context, session_id: Option(Int)) -> approval.Mode {
+fn resolve_approval_mode(
+  ctx: Context,
+  session_id: Option(Int),
+) -> approval.Mode {
   case session_id {
     Some(id) ->
       case tasks.get_session(ctx.db, id) {
@@ -792,7 +809,9 @@ fn create_poc_feed(request: Request, ctx: Context) -> Response {
       Ok(#(name, url)) ->
         case pocs.add_feed(ctx.db, name, url) {
           Ok(id) ->
-            json_created(json.object([#("id", json.int(id)), #("ok", json.bool(True))]))
+            json_created(
+              json.object([#("id", json.int(id)), #("ok", json.bool(True))]),
+            )
           Error(_) -> wisp.internal_server_error()
         }
       Error(_) -> bad_request("expected {name, url}")
@@ -844,7 +863,9 @@ fn parse_limit(raw: Option(String)) -> Int {
   }
 }
 
-fn flow_list_response(rows: Result(List(flow.Flow), sqlight.Error)) -> Response {
+fn flow_list_response(
+  rows: Result(List(flow.Flow), sqlight.Error),
+) -> Response {
   case rows {
     Ok(rows) -> json_ok(json.array(rows, flow.to_json))
     Error(_) -> wisp.internal_server_error()
@@ -876,7 +897,9 @@ fn add_osint_repo(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, osint_repo_input_decoder()) {
       Ok(input) ->
-        case osint.add_repo(ctx.db, input.repo, input.branch, input.interval_sec) {
+        case
+          osint.add_repo(ctx.db, input.repo, input.branch, input.interval_sec)
+        {
           Ok(created) ->
             json_created(
               json.object([
@@ -948,7 +971,9 @@ fn create_task(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, task_input_decoder()) {
       Ok(input) ->
-        case tasks.create_task(ctx.db, input.project_id, input.kind, input.prompt) {
+        case
+          tasks.create_task(ctx.db, input.project_id, input.kind, input.prompt)
+        {
           Ok(record) -> {
             // The orchestrator's stub run exercises the lifecycle wiring;
             // the agent runtime takes over in phase 6.
@@ -974,7 +999,9 @@ fn create_chat_session(request: Request, ctx: Context) -> Response {
       Ok(input) ->
         case tasks.create_session(ctx.db, input.project_id, input.title) {
           Ok(id) ->
-            json_created(json.object([#("id", json.int(id)), #("ok", json.bool(True))]))
+            json_created(
+              json.object([#("id", json.int(id)), #("ok", json.bool(True))]),
+            )
           Error(_) -> wisp.internal_server_error()
         }
       Error(_) -> bad_request("expected {title?, project_id?}")
@@ -1019,12 +1046,11 @@ fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
                     ctx.db,
                     id,
                     "assistant",
-                    "agent runtime pending (phase " <> "6" <> "); message recorded",
+                    "agent runtime pending (phase "
+                      <> "6"
+                      <> "); message recorded",
                   )
-                wisp.json_response(
-                  "{\"ok\":true,\"agent\":\"stub\"}",
-                  201,
-                )
+                wisp.json_response("{\"ok\":true,\"agent\":\"stub\"}", 201)
               }
               Error(_) -> wisp.internal_server_error()
             }
@@ -1071,40 +1097,195 @@ fn raw_error(error: raw.ParseError) -> String {
   }
 }
 
-// -- Placeholder console -------------------------------------------------------
+// -- Console landing page ------------------------------------------------------
 
+/// The console route serves a small, accessible landing page while the
+/// full UI waits for phase 2: semantic landmarks, one h1, real table
+/// headers, visible keyboard focus, a contrast-checked palette and a
+/// reduced-motion-safe stylesheet (there are no animations to suppress).
 fn console_html(config: Config) -> String {
   let mode = approval.mode_to_string(config.default_approval_mode)
-  " <!doctype html>
-  <html lang=\"en\">
-  <head>
-    <meta charset=\"utf-8\">
-    <title>Sentinel Console (scaffold)</title>
-    <style>
-      body { font-family: system-ui, sans-serif; max-width: 70ch; margin: 3rem auto; padding: 0 1rem; color: #222; }
-      h1 { letter-spacing: .5px; }
-      table { border-collapse: collapse; }
-      td, th { border: 1px solid #ddd; padding: .3rem .8rem; text-align: left; }
-      .phase { color: #a33; font-weight: 600; }
-      code { background: #f4f4f4; padding: .1rem .3rem; }
-    </style>
-  </head>
-  <body>
-    <h1>Sentinel Console</h1>
-    <p>Scaffold phase. The real web UI lands in phase 2 (see <code>docs/roadmap.md</code>).</p>
-    <p>Health: <code>GET /api/health</code> &middot; Version: <code>GET /api/version</code> &middot; Audit: <code>GET /api/audit</code></p>
-    <table>
-      <tr><th>Console</th><td>"
-    <> "http://" <> config.host <> ":" <> int.to_string(config.port)
-    <> "</td></tr>
-      <tr><th>Database</th><td>"
-    <> config.db_path
-    <> "</td></tr>
-      <tr><th>Default approval mode</th><td>"
-    <> mode
-    <> "</td></tr>
-    </table>
-    <p class=\"phase\">Authorized targets only. Read docs/security.md before use.</p>
-  </body>
-  </html>"
+  let console_url =
+    "http://" <> config.host <> ":" <> int.to_string(config.port)
+  "<!doctype html>
+<html lang=\"en\">
+<head>
+  <meta charset=\"utf-8\">
+  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
+  <meta name=\"description\" content=\"Gleam Sentinel - authorized-penetration-testing agent console. JSON API live; the full web UI lands in phase 2.\">
+  <title>Sentinel Console</title>
+  <style>
+    :root {
+      --ink: #1f2933;
+      --muted: #52606d;
+      --accent: #0b5cad;
+      --surface: #ffffff;
+      --surface-alt: #f5f7fa;
+      --line: #d9e2ec;
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, sans-serif;
+      line-height: 1.6;
+      color: var(--ink);
+      background: var(--surface);
+    }
+    ::selection { background: #b3d4f5; }
+    .skip-link {
+      position: absolute;
+      left: -9999px;
+      top: 0;
+      padding: 0.5rem 1rem;
+      background: var(--surface);
+      border: 2px solid var(--accent);
+    }
+    .skip-link:focus { left: 0.5rem; top: 0.5rem; z-index: 1; }
+    a { color: var(--accent); }
+    a:focus-visible {
+      outline: 3px solid var(--accent);
+      outline-offset: 2px;
+      border-radius: 2px;
+    }
+    code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      font-size: 0.92em;
+      background: var(--surface-alt);
+      padding: 0.1em 0.35em;
+      border-radius: 3px;
+    }
+    .site-header, main, .site-footer {
+      max-width: 70ch;
+      margin: 0 auto;
+      padding-left: 1rem;
+      padding-right: 1rem;
+    }
+    .site-header {
+      display: flex;
+      align-items: baseline;
+      flex-wrap: wrap;
+      gap: 0.5rem 1rem;
+      padding-top: 1rem;
+      padding-bottom: 1rem;
+      border-bottom: 1px solid var(--line);
+    }
+    .wordmark {
+      margin: 0;
+      font-size: 1.25rem;
+      font-weight: 700;
+      letter-spacing: -0.01em;
+    }
+    .pill {
+      margin: 0;
+      font-size: 0.85rem;
+      font-weight: 600;
+      color: var(--accent);
+      background: #e8f1fb;
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 0.15rem 0.6rem;
+    }
+    h1 {
+      font-size: 2rem;
+      letter-spacing: -0.02em;
+      margin: 2rem 0 0.5rem;
+    }
+    h2 { font-size: 1.25rem; margin: 2.5rem 0 0.5rem; }
+    .lede {
+      font-size: 1.1rem;
+      color: var(--muted);
+      max-width: 65ch;
+      margin: 0 0 1rem;
+    }
+    nav ul { padding-left: 1.2rem; margin: 0.5rem 0; }
+    li { margin: 0.25rem 0; }
+    table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
+    caption { text-align: left; color: var(--muted); padding: 0.25rem 0; }
+    th, td {
+      border: 1px solid var(--line);
+      padding: 0.45rem 0.8rem;
+      text-align: left;
+      vertical-align: top;
+    }
+    th[scope=\"row\"] { background: var(--surface-alt); font-weight: 600; }
+    .site-footer {
+      border-top: 1px solid var(--line);
+      margin-top: 2rem;
+      padding-top: 1rem;
+      padding-bottom: 2.5rem;
+      color: var(--muted);
+      font-size: 0.95rem;
+    }
+    .notice {
+      border: 1px solid var(--line);
+      background: var(--surface-alt);
+      border-radius: 6px;
+      padding: 0.75rem 1rem;
+      margin: 0;
+    }
+    @media (max-width: 40rem) {
+      h1 { font-size: 1.6rem; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      html { scroll-behavior: auto; }
+      *, *::before, *::after {
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <a class=\"skip-link\" href=\"#main\">Skip to main content</a>
+  <header class=\"site-header\">
+    <p class=\"wordmark\">Sentinel</p>
+    <p class=\"pill\">v" <> wisp.escape_html(version.version) <> " · " <> wisp.escape_html(
+    version.phase,
+  ) <> " · API ready</p>
+  </header>
+  <main id=\"main\">
+    <h1>Sentinel console</h1>
+    <p class=\"lede\">An authorized-penetration-testing agent console written in Gleam on the BEAM.
+    The JSON API is live; the full web UI lands in phase 2 (see <code>docs/roadmap.md</code>).</p>
+    <nav aria-label=\"Open endpoints\">
+      <h2>Open probes</h2>
+      <ul>
+        <li><a href=\"/api/health\"><code>GET /api/health</code></a> — liveness</li>
+        <li><a href=\"/api/version\"><code>GET /api/version</code></a> — version and phase</li>
+        <li><a href=\"/api/console\"><code>GET /api/console</code></a> — this page</li>
+      </ul>
+      <p>Every other <code>/api</code> route requires
+      <code>Authorization: Bearer &lt;token&gt;</code>.</p>
+    </nav>
+    <section aria-labelledby=\"runtime-heading\">
+      <h2 id=\"runtime-heading\">Runtime</h2>
+      <table>
+        <caption>Current server configuration</caption>
+        <tbody>
+          <tr><th scope=\"row\">Console</th><td>" <> wisp.escape_html(
+    console_url,
+  ) <> "</td></tr>
+          <tr><th scope=\"row\">Version</th><td>" <> wisp.escape_html(
+    version.version,
+  ) <> " (" <> wisp.escape_html(version.phase) <> ")</td></tr>
+          <tr><th scope=\"row\">Database</th><td>" <> wisp.escape_html(
+    config.db_path,
+  ) <> "</td></tr>
+          <tr><th scope=\"row\">Default approval mode</th><td>" <> wisp.escape_html(
+    mode,
+  ) <> "</td></tr>
+        </tbody>
+      </table>
+    </section>
+  </main>
+  <footer class=\"site-footer\">
+    <p class=\"notice\"><strong>Authorized targets only.</strong> Sentinel supports penetration
+    testing of systems you have written authorization to test. Read
+    <code>docs/security.md</code> before use; report vulnerabilities in Sentinel itself via
+    <code>SECURITY.md</code>.</p>
+  </footer>
+</body>
+</html>"
 }

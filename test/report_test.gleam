@@ -19,11 +19,34 @@ pub fn markdown_renders_engagement_test() {
     projects.create(connection, "ACME Web", "scope: example.com")
 
   let assert Ok(_) =
-    assets.create(connection, project.id, asset.Domain, "example.com", ["web"], "primary")
+    assets.create(
+      connection,
+      project.id,
+      asset.Domain,
+      "example.com",
+      ["web"],
+      "primary",
+    )
   let assert Ok(_) =
-    findings.create(connection, project.id, None, "Reflected XSS", finding.High, None, "{}")
+    findings.create(
+      connection,
+      project.id,
+      None,
+      "Reflected XSS",
+      finding.High,
+      None,
+      "{}",
+    )
   let assert Ok(_) =
-    findings.create(connection, project.id, None, "Info banner", finding.Info, None, "{}")
+    findings.create(
+      connection,
+      project.id,
+      None,
+      "Info banner",
+      finding.Info,
+      None,
+      "{}",
+    )
 
   let assert Ok(markdown) = report.markdown(connection, project.id)
 

@@ -53,3 +53,15 @@ pub fn authorised_rejects_wrong_or_missing_test() {
     |> request.set_header("authorization", "bearer abc123")
   auth.authorised(lower_scheme, "abc123") |> should.be_true
 }
+
+pub fn authorised_fails_closed_on_empty_token_test() {
+  let empty_bearer =
+    request.new()
+    |> request.set_header("authorization", "Bearer ")
+  auth.authorised(empty_bearer, "") |> should.be_false
+
+  let plain =
+    request.new()
+    |> request.set_header("authorization", "Bearer abc123")
+  auth.authorised(plain, "") |> should.be_false
+}

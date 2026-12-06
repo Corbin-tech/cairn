@@ -95,7 +95,9 @@ pub fn delete(
 }
 
 /// Fetch the most recently inserted row (by rowid).
-fn last_inserted_id(connection: sqlight.Connection) -> Result(Int, sqlight.Error) {
+fn last_inserted_id(
+  connection: sqlight.Connection,
+) -> Result(Int, sqlight.Error) {
   case
     sqlight.query(
       "select last_insert_rowid()",

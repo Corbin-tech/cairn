@@ -58,10 +58,8 @@ pub fn default_tools() -> List(ToolSpec) {
     ),
     ToolSpec(
       name: "add_finding",
-      description:
-        "Record a vulnerability finding for a project with severity and evidence.",
-      parameters_json:
-        "{\"project_id\": \"int\", \"title\": \"string\", \"severity\": \"string\"}",
+      description: "Record a vulnerability finding for a project with severity and evidence.",
+      parameters_json: "{\"project_id\": \"int\", \"title\": \"string\", \"severity\": \"string\"}",
       requires_approval: False,
     ),
     ToolSpec(
@@ -88,7 +86,9 @@ pub fn default_tools() -> List(ToolSpec) {
 /// One agent turn. With the runtime unwired every session answers with
 /// this error, which the API translates into a transparent
 /// "agent runtime pending" response rather than a fake answer.
-pub fn run_step(messages: List(ChatMessage)) -> Result(ChatMessage, AgentError) {
+pub fn run_step(
+  messages: List(ChatMessage),
+) -> Result(ChatMessage, AgentError) {
   // accept messages now so the conversation API is stable when the
   // model runtime arrives in phase 6.
   let _ = messages

@@ -215,7 +215,8 @@ fn fetch_last(
     Ok([id]) ->
       case get(connection, id) {
         Ok(Some(found)) -> Ok(found)
-        Ok(None) -> Error(unexpected("inserted approval could not be read back"))
+        Ok(None) ->
+          Error(unexpected("inserted approval could not be read back"))
         Error(error) -> Error(error)
       }
     Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))

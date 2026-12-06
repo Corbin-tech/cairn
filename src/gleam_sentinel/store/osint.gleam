@@ -97,7 +97,8 @@ pub fn add_repo(
         Ok([id]) ->
           case get_repo(connection, id) {
             Ok(Some(found)) -> Ok(found)
-            Ok(None) -> Error(unexpected("inserted repo could not be read back"))
+            Ok(None) ->
+              Error(unexpected("inserted repo could not be read back"))
             Error(error) -> Error(error)
           }
         Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))

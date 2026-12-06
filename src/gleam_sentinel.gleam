@@ -16,7 +16,12 @@ pub fn main() {
   case args {
     ["version"] ->
       io.println(
-        version.app_name <> " " <> version.version <> " (" <> version.phase <> ")",
+        version.app_name
+        <> " "
+        <> version.version
+        <> " ("
+        <> version.phase
+        <> ")",
       )
     ["help"] -> io.println(usage())
     _ -> app.serve(config.load())

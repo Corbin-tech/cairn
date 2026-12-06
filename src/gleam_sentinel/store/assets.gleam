@@ -39,20 +39,11 @@ pub fn search(
     Some(value) -> #(" and value like ?", [sqlight.text("%" <> value <> "%")])
     None -> #("", [])
   }
-  sqlight.query(
-    "select id, project_id, kind, value, tags, notes, created_at
-     from assets where project_id = ?"
-    <> kind_clause
-    <> tag_clause
-    <> value_clause
-    <> " order by created_at desc limit 500",
-    on: connection,
-    with: [
-      sqlight.int(project_id),
-      ..list.flatten([kind_args, tag_args, value_args])
-    ],
-    expecting: asset.decoder(),
-  )
+  sqlight.query("select id, project_id, kind, value, tags, notes, created_at
+     from assets where project_id = ?" <> kind_clause <> tag_clause <> value_clause <> " order by created_at desc limit 500", on: connection, with: [
+    sqlight.int(project_id),
+    ..list.flatten([kind_args, tag_args, value_args])
+  ], expecting: asset.decoder())
 }
 
 pub fn list_by_project(

@@ -6,12 +6,11 @@ import gleeunit/should
 
 pub fn severity_order_ranks_test() {
   {
-    finding.severity_order(finding.Critical) > finding.severity_order(finding.High)
+    finding.severity_order(finding.Critical)
+    > finding.severity_order(finding.High)
   }
   |> should.be_true
-  {
-    finding.severity_order(finding.Info) < finding.severity_order(finding.Low)
-  }
+  { finding.severity_order(finding.Info) < finding.severity_order(finding.Low) }
   |> should.be_true
 }
 

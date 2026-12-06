@@ -1,7 +1,7 @@
 # AGENTS.md — working notes for coding agents
 
 Commands: `gleam check` (types), `gleam test` (suite), `gleam run` (console on :7900).
-Lint/format is not configured; match surrounding style.
+`gleam format` is enforced — CI runs `gleam format --check`; format before committing.
 
 ## Layout
 
