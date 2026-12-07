@@ -12,5 +12,6 @@ request(Method, Url, Headers, Body, ProxyUrl) ->
     end,
     case hackney:request(Method, Url, Headers, Body, Options) of
         {ok, Status, RespHeaders, RespBody} -> {ok, {Status, RespHeaders, RespBody}};
+        {ok, Status, RespHeaders} -> {ok, {Status, RespHeaders, <<>>}};
         {error, Reason} -> {error, unicode:characters_to_binary(io_lib:format("~p", [Reason]))}
     end.
