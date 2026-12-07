@@ -317,27 +317,66 @@ fn proxy_bearer(wire: String) -> Result(String, Nil) {
 
 fn normalize_proxy_request(text: String) -> Result(String, String) {
   let normalised = string.replace(text, "\r\n", "\n")
-  case string.split_once(normalised, "\n") {
-    Error(_) -> Error("missing request line")
-    Ok(#(line, rest)) ->
-      case string.split(line, " ") {
-        [method, target, version] -> {
-          use target <- result.try(proxy_target_to_origin(target))
-          let filtered =
-            rest
-            |> string.split("\n")
-            |> list.filter(fn(header) {
-              !string.starts_with(string.lowercase(header), "proxy-connection:")
-              && !string.starts_with(
-                string.lowercase(header),
-                "proxy-authorization:",
-              )
-            })
-            |> string.join("\n")
-          Ok(method <> " " <> target <> " " <> version <> "\n" <> filtered)
-        }
-        _ -> Error("malformed request line")
+  use #(head, body) <- result.try(case string.split_once(normalised, "\n\n") {
+    Ok(parts) -> Ok(parts)
+    Error(_) -> Error("incomplete request head")
+  })
+  case string.split_once(head, "\n") {
+    Error(_) ->
+      case proxy_request_line(head) {
+        Error(reason) -> Error(reason)
+        Ok(#(method, target, version)) ->
+          Ok(method <> " " <> target <> " " <> version <> "\n\n" <> body)
       }
+    Ok(#(line, header_lines)) ->
+      case proxy_request_line(line) {
+        Error(reason) -> Error(reason)
+        Ok(#(method, target, version)) -> {
+          let filtered =
+            header_lines
+            |> string.split("\n")
+            |> list.filter(fn(header) { !proxy_control_header(header) })
+            |> string.join("\n")
+          let header_block = case filtered {
+            "" -> ""
+            _ -> filtered <> "\n"
+          }
+          Ok(
+            method
+            <> " "
+            <> target
+            <> " "
+            <> version
+            <> "\n"
+            <> header_block
+            <> "\n"
+            <> body,
+          )
+        }
+      }
+  }
+}
+
+fn proxy_request_line(
+  line: String,
+) -> Result(#(String, String, String), String) {
+  case string.split(line, " ") {
+    [method, target, version] ->
+      case proxy_target_to_origin(target) {
+        Ok(target) -> Ok(#(method, target, version))
+        Error(reason) -> Error(reason)
+      }
+    _ -> Error("malformed request line")
+  }
+}
+
+fn proxy_control_header(line: String) -> Bool {
+  case string.split_once(line, ":") {
+    Error(_) -> False
+    Ok(#(name, _)) -> {
+      let name = string.lowercase(string.trim(name))
+      name == "proxy-connection" || name == "proxy-authorization"
+    }
   }
 }
 
