@@ -1,21 +1,25 @@
 -module(sentinel_http_ffi).
--export([request/5, provider_request/3, monotonic_milliseconds/0]).
+-export([request/4, request/5, provider_request/3, monotonic_milliseconds/0]).
 
 monotonic_milliseconds() -> erlang:monotonic_time(millisecond).
 
-%% Small hackney wrapper that exposes proxy routing. gleam_hackney does not
-%% currently pass hackney options through, so egress profiles are applied
-%% here. ProxyUrl is empty for direct egress.
+%% Ambient routing for callers without a selected egress route.
+request(Method, Url, Headers, Body) ->
+    send(Method, Url, Headers, Body, []).
+
+%% Explicit WebFuzz egress: an empty ProxyUrl means direct.
 request(Method, Url, Headers, Body, ProxyUrl) ->
-    Base = [with_body, {follow_redirect, false}, {recv_timeout, 15000}],
     case proxy_options(ProxyUrl) of
-        {ok, ProxyOptions} ->
-            case hackney:request(Method, Url, Headers, Body, ProxyOptions ++ Base) of
-                {ok, Status, RespHeaders, RespBody} -> {ok, {Status, RespHeaders, RespBody}};
-                {ok, Status, RespHeaders} -> {ok, {Status, RespHeaders, <<>>}};
-                {error, Reason} -> {error, unicode:characters_to_binary(io_lib:format("~p", [Reason]))}
-            end;
+        {ok, ProxyOptions} -> send(Method, Url, Headers, Body, ProxyOptions);
         error -> {error, <<"invalid proxy address">>}
+    end.
+
+send(Method, Url, Headers, Body, Options) ->
+    Base = [with_body, {follow_redirect, false}, {recv_timeout, 15000}],
+    case hackney:request(Method, Url, Headers, Body, Options ++ Base) of
+        {ok, Status, RespHeaders, RespBody} -> {ok, {Status, RespHeaders, RespBody}};
+        {ok, Status, RespHeaders} -> {ok, {Status, RespHeaders, <<>>}};
+        {error, Reason} -> {error, unicode:characters_to_binary(io_lib:format("~p", [Reason]))}
     end.
 
 provider_request(Url, Headers, Body) ->

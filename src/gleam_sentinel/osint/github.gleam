@@ -29,7 +29,6 @@ fn ffi_request(
   url: String,
   headers: List(#(String, String)),
   body: String,
-  proxy_url: String,
 ) -> HackneyResponse
 
 /// Fetch the newest commits for `owner/repo` on a branch. GitHub's unauthenticated
@@ -70,7 +69,7 @@ pub fn commits_page(
       auth_headers,
     )
   use #(status, _, body_bits) <- result.try(
-    ffi_request("GET", url, headers, "", "") |> result.map_error(HttpFailed),
+    ffi_request("GET", url, headers, "") |> result.map_error(HttpFailed),
   )
   case status >= 200 && status < 300 {
     False ->

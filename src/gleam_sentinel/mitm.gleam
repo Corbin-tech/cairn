@@ -33,7 +33,6 @@ fn ffi_request(
   url: String,
   headers: List(#(String, String)),
   body: String,
-  proxy_url: String,
 ) -> HackneyResponse
 
 @external(erlang, "sentinel_mitm_ffi", "request_complete")
@@ -225,7 +224,6 @@ fn forward_request(
                       raw.url(request),
                       request.headers,
                       request.body,
-                      "",
                     )
                   {
                     Error(_) -> close_with(conn, 502, "upstream request failed")
