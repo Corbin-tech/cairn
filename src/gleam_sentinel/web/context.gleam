@@ -3,6 +3,7 @@
 
 import gleam/erlang/process.{type Subject}
 import gleam_sentinel/config.{type Config}
+import gleam_sentinel/mitm
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
 import sqlight
@@ -14,6 +15,7 @@ pub type Context {
     /// Bearer token required on every non-open `/api` route.
     api_token: String,
     orchestrator: Subject(orchestrator.Message),
+    mitm: Subject(mitm.Message),
     watcher: Subject(watcher.Message),
   )
 }

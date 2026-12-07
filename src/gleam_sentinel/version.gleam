@@ -2,6 +2,6 @@
 
 pub const app_name = "Sentinel"
 
-pub const version = "0.1.0"
+pub const version = "0.2.0"
 
-pub const phase = "phase 1"
+pub const phase = "integration"

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sentinel Console</title>
+<style>
+:root{--bg:#0c111d;--panel:#111827;--panel2:#172033;--ink:#eef4ff;--muted:#9fb0ca;--line:#2a3852;--accent:#65a9ff;--ok:#58d99d;--warn:#ffd166;--bad:#ff708d;--focus:#f8c555}*{box-sizing:border-box}body{margin:0;background:linear-gradient(135deg,#08101e,#101827 55%,#0b1322);color:var(--ink);font:15px/1.5 system-ui,-apple-system,Segoe UI,sans-serif}button,input,select,textarea{font:inherit}button{cursor:pointer}a{color:var(--accent)}:focus-visible{outline:3px solid var(--focus);outline-offset:2px}.shell{max-width:1440px;margin:auto;padding:20px}.top{display:flex;gap:16px;align-items:center;justify-content:space-between;margin-bottom:18px}.brand h1{font-size:24px;margin:0;letter-spacing:-.02em}.brand p{margin:2px 0 0;color:var(--muted)}.badges{display:flex;gap:8px;flex-wrap:wrap}.badge{border:1px solid var(--line);background:#0f1729;border-radius:999px;padding:5px 10px;color:var(--muted)}.badge.ok{color:var(--ok)}.layout{display:grid;grid-template-columns:280px 1fr;gap:18px}.card{background:rgba(17,24,39,.92);border:1px solid var(--line);border-radius:14px;padding:16px;box-shadow:0 14px 40px #0005}.card h2{font-size:16px;margin:0 0 12px}.card h3{font-size:14px;margin:16px 0 8px}.stack{display:grid;gap:10px}.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:18px}.full{grid-column:1/-1}label{display:grid;gap:5px;color:var(--muted);font-size:13px}input,select,textarea{width:100%;border:1px solid var(--line);border-radius:8px;padding:9px 10px;background:#0b1220;color:var(--ink)}textarea{min-height:74px;resize:vertical}.btn{border:1px solid #3a63a0;border-radius:8px;background:#1c3c68;color:white;padding:9px 12px}.btn:hover{background:#285185}.btn.secondary{background:#172033;border-color:var(--line)}.btn.danger{background:#542232;border-color:#93455b}.btn.small{padding:4px 8px;font-size:12px}.tabs{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:14px}.tab{border:1px solid var(--line);background:#111827;color:var(--muted);border-radius:999px;padding:8px 12px}.tab[aria-selected=true]{color:white;background:#1d4b82;border-color:#4c8bd6}.pane{display:none}.pane.active{display:block}.tablewrap{overflow:auto;border:1px solid var(--line);border-radius:10px}table{width:100%;border-collapse:collapse;font-size:13px}th,td{padding:8px 10px;border-bottom:1px solid var(--line);text-align:left;vertical-align:top}th{color:#c8d7ef;background:#141e31;position:sticky;top:0}tr:last-child td{border-bottom:0}.muted{color:var(--muted)}.ok{color:var(--ok)}.warn{color:var(--warn)}.bad{color:var(--bad)}.status{min-height:22px;color:var(--muted);white-space:pre-wrap}.error{color:var(--bad)}.probe{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;background:#0a101d;border:1px solid var(--line);border-radius:8px;padding:8px;overflow:auto}.help details{border:1px solid var(--line);border-radius:10px;padding:10px;margin:8px 0;background:#0f1729}.help summary{cursor:pointer;font-weight:650}.help code{background:#0a101d;border-radius:4px;padding:1px 4px}.split{display:grid;grid-template-columns:1fr 1fr;gap:10px}.projectrow{display:flex;gap:8px;align-items:center}.projectrow input{flex:1}@media(max-width:900px){.layout{grid-template-columns:1fr}.split{grid-template-columns:1fr}.top{align-items:flex-start;flex-direction:column}}@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<div class="shell">
+<header class="top">
+  <div class="brand"><h1>Sentinel Console</h1><p>Authorized-penetration-testing operations console</p></div>
+  <div class="badges" aria-live="polite"><span class="badge" id="healthBadge">health …</span><span class="badge" id="readyBadge">ready …</span><span class="badge" id="authBadge">signed out</span></div>
+</header>
+<div class="layout">
+<aside class="card stack" aria-labelledby="authTitle">
+  <h2 id="authTitle">Access</h2>
+  <div class="status" id="authStatus"></div>
+  <label>Machine bearer token <input id="machineToken" type="password" autocomplete="off" placeholder="data/sentinel.token"></label>
+  <button class="btn secondary" id="saveMachineToken">Use machine token</button>
+  <h3>Operator sign-in</h3>
+  <label>Username <input id="username" autocomplete="username"></label>
+  <label>Password <input id="password" type="password" autocomplete="current-password"></label>
+  <div class="split"><button class="btn" id="loginBtn">Sign in</button><button class="btn secondary" id="bootstrapBtn">Bootstrap first user</button></div><button class="btn secondary" id="logoutBtn">Sign out</button><h3>Add operator</h3><label>New username <input id="newUserName" autocomplete="off"></label><label>New password <input id="newUserPassword" type="password" autocomplete="new-password"></label><button class="btn secondary" id="createUserBtn">Create operator</button>
+  <p class="muted">User sessions expire after 12h. The static machine token remains for automation.</p>
+  <h3>Open probes</h3>
+  <div class="stack">
+    <button class="btn secondary" data-probe="health">GET /api/health</button>
+    <button class="btn secondary" data-probe="version">GET /api/version</button>
+    <button class="btn secondary" data-probe="ready">GET /api/probes/ready</button>
+    <button class="btn secondary" data-probe="help">GET /api/help</button>
+  </div>
+  <pre class="probe" id="probeOut">probe output</pre>
+</aside>
+<main>
+<nav class="tabs" aria-label="Console sections">
+  <button class="tab" data-tab="dashboard" aria-selected="true">Dashboard</button>
+  <button class="tab" data-tab="traffic" aria-selected="false">Traffic</button>
+  <button class="tab" data-tab="operations" aria-selected="false">Operations</button>
+  <button class="tab" data-tab="intel" aria-selected="false">Intel</button>
+  <button class="tab" data-tab="agent" aria-selected="false">Agent</button>
+  <button class="tab" data-tab="help" aria-selected="false">Help</button>
+</nav>
+<div class="status" id="status" role="status"></div>
+
+<section class="pane active" id="pane-dashboard">
+  <div class="grid">
+    <section class="card"><h2>Projects</h2><div class="projectrow"><input id="newProject" placeholder="New engagement name"><button class="btn" id="createProject">Create</button></div><div class="tablewrap"><table><thead><tr><th>ID</th><th>Name</th><th>Status</th><th></th></tr></thead><tbody id="projectsBody"></tbody></table></div></section>
+    <section class="card"><h2>Assets</h2><div class="stack"><label>Project <select id="assetProject"></select></label><div class="split"><label>Kind <select id="assetKind"><option>domain</option><option>ip</option><option>service</option><option>url</option></select></label><label>Value <input id="assetValue" placeholder="example.com"></label></div><button class="btn" id="addAsset">Add asset</button><div class="tablewrap"><table><thead><tr><th>Kind</th><th>Value</th><th>Tags</th></tr></thead><tbody id="assetsBody"></tbody></table></div></div></section>
+    <section class="card full"><h2>Findings</h2><div class="split"><label>Project <select id="findingProject"></select></label><label>Severity <select id="findingSeverity"><option>info</option><option>low</option><option>medium</option><option>high</option><option>critical</option></select></label></div><label>Title <input id="findingTitle" placeholder="Finding title"></label><button class="btn" id="addFinding">Record finding</button><div class="tablewrap"><table><thead><tr><th>ID</th><th>Severity</th><th>Status</th><th>Title</th><th>Review</th></tr></thead><tbody id="findingsBody"></tbody></table></div></section>
+  </div>
+</section>
+
+<section class="pane" id="pane-traffic">
+  <div class="grid">
+    <section class="card"><h2>WebFuzz</h2><div class="stack"><label>Project <select id="fuzzProject"></select></label><label>Raw request<textarea id="fuzzRaw">GET / HTTP/1.1&#13;&#10;Host: example.com&#13;&#10;&#13;&#10;</textarea></label><label><span><input id="fuzzTls" type="checkbox" style="width:auto"> TLS</span></label><label>Egress profile <select id="fuzzEgress"><option value="">direct</option></select></label><button class="btn" id="sendFuzz">Send raw request</button></div><p class="muted">Explicit operator-supplied requests only. Use egress profiles for project routing.</p></section>
+    <section class="card"><h2>Egress profiles</h2><div class="stack"><label>Project <select id="egressProject"></select></label><label>Name <input id="egressName" placeholder="burp-upstream"></label><div class="split"><label>Kind <select id="egressKind"><option value="http">HTTP proxy</option><option value="socks5">SOCKS5</option><option value="direct">direct</option></select></label><label>Port <input id="egressPort" type="number" placeholder="8080"></label></div><label>Host <input id="egressHost" placeholder="127.0.0.1"></label><button class="btn" id="addEgress">Add egress</button><div id="egressList" class="stack"></div></div></section>
+    <section class="card"><h2>MITM proxy</h2><div class="stack"><label>Project <select id="mitmProject"></select></label><label>Port <input id="mitmPort" type="number" value="8080"></label><div class="split"><button class="btn" id="startMitm">Start</button><button class="btn secondary" id="stopMitm">Stop</button></div><pre class="probe" id="mitmStatus">stopped</pre></div><p class="muted">Plaintext HTTP explicit proxy. Clients must send Proxy-Authorization with the bearer token. CONNECT/TLS interception returns 501.</p></section><section class="card full"><h2>Flows</h2><button class="btn secondary" id="refreshFlows">Refresh flows</button><div class="tablewrap"><table><thead><tr><th>ID</th><th>Source</th><th>Method</th><th>Status</th><th>URL</th></tr></thead><tbody id="flowsBody"></tbody></table></div></section>
+  </div>
+</section>
+
+<section class="pane" id="pane-operations">
+  <div class="grid">
+    <section class="card"><h2>Approvals</h2><button class="btn secondary" id="refreshApprovals">Refresh</button><div id="approvalsList" class="stack"></div></section>
+    <section class="card"><h2>Run command</h2><div class="stack"><label>Project <select id="cmdProject"></select></label><label>Command <input id="cmdText" placeholder="pwd && ls"></label><label>Reason <input id="cmdReason" placeholder="authorized verification step"></label><button class="btn" id="requestCommand">Request approval</button></div><p class="muted">Executes only after approval, inside <code>data/workspaces/p&lt;project&gt;</code>.</p></section>
+    <section class="card full"><h2>Tool runs</h2><button class="btn secondary" id="refreshRuns">Refresh</button><div class="tablewrap"><table><thead><tr><th>ID</th><th>Tool</th><th>Status</th><th>Output</th></tr></thead><tbody id="runsBody"></tbody></table></div></section>
+    <section class="card full"><h2>Audit tail</h2><button class="btn secondary" id="refreshAudit">Refresh</button><div class="tablewrap"><table><thead><tr><th>Time</th><th>Actor</th><th>Action</th><th>Subject</th></tr></thead><tbody id="auditBody"></tbody></table></div></section>
+  </div>
+</section>
+
+<section class="pane" id="pane-intel">
+  <div class="grid">
+    <section class="card"><h2>POC library</h2><div class="projectrow"><input id="pocQuery" placeholder="search templates"><button class="btn secondary" id="searchPocs">Search</button></div><h3>Add feed</h3><label>Name <input id="feedName"></label><label>Git URL or local directory <input id="feedUrl"></label><button class="btn" id="addFeed">Add feed</button><div id="feedsList" class="stack"></div><div class="tablewrap"><table><thead><tr><th>ID</th><th>Template</th><th>Severity</th><th>Name</th></tr></thead><tbody id="pocsBody"></tbody></table></div></section>
+    <section class="card"><h2>OSINT watches</h2><label>Repository <input id="osintRepo" placeholder="owner/repo"></label><label>Branch <input id="osintBranch" value="main"></label><button class="btn" id="addWatch">Watch repository</button><div class="tablewrap"><table><thead><tr><th>ID</th><th>Repo</th><th>Branch</th></tr></thead><tbody id="osintBody"></tbody></table></div><h3>Watcher</h3><pre class="probe" id="osintStatus">unknown</pre></section>
+    <section class="card full"><h2>Campaigns</h2><div class="split"><label>Project <select id="campaignProject"></select></label><label>Name <input id="campaignName"></label></div><label>Objective <input id="campaignObjective"></label><label>Targets (one per line)<textarea id="campaignTargets"></textarea></label><button class="btn" id="createCampaign">Create campaign</button><div class="tablewrap"><table><thead><tr><th>ID</th><th>Name</th><th>Status</th><th></th></tr></thead><tbody id="campaignsBody"></tbody></table></div></section>
+  </div>
+</section>
+
+<section class="pane" id="pane-agent">
+  <div class="grid">
+    <section class="card"><h2>Model settings</h2><label>Provider <select id="llmProvider"><option value="openai">OpenAI-compatible</option><option value="anthropic">Anthropic</option></select></label><label>Endpoint <input id="llmEndpoint" placeholder="https://api.openai.com/v1/chat/completions"></label><label>Model <input id="llmModel" placeholder="gpt-4o-mini / claude-sonnet-4-5"></label><label>API key <input id="llmKey" type="password" autocomplete="off" placeholder="stored only in engagement DB"></label><button class="btn" id="saveLlm">Save settings</button><div id="llmList" class="stack"></div></section>
+    <section class="card"><h2>Chat</h2><div class="split"><label>Project <select id="chatProject"></select></label><label>Title <input id="chatTitle" value="Operator session"></label></div><button class="btn" id="newChat">New session</button><label>Session ID <input id="chatId" type="number"></label><div class="probe" id="chatLog" style="min-height:180px"></div><label>Message<textarea id="chatMessage" placeholder="/help or ask the configured model"></textarea></label><button class="btn" id="sendChat">Send</button></section>
+    <section class="card full help"><h2>Agent safety contract</h2><p>Natural-language replies come only from a configured provider. Sentinel never fabricates model output. Commands, nuclei templates, and other target-side effects are approval-gated and audited.</p></section>
+  </div>
+</section>
+
+<section class="pane help" id="pane-help">
+  <div class="card">
+    <h2>Console help</h2>
+    <details open><summary>Authorization and scope</summary><p>Use Sentinel only against systems covered by written authorization. The API is bearer-token protected; first-time bootstrap requires the machine token before creating the initial operator. Audit rows are append-only.</p></details>
+    <details><summary>Open probes</summary><p><code>/api/health</code> is liveness, <code>/api/version</code> identifies the build, <code>/api/probes/ready</code> checks database and actor readiness, and <code>/api/help</code> returns machine-readable route help.</p></details>
+    <details><summary>Approvals</summary><p><strong>Run command</strong> and nuclei execution create pending approvals. Nothing executes while pending or denied. Approving is one-way and executes the bound tool once in the project workspace.</p></details>
+    <details><summary>Traffic</summary><p>WebFuzz sends explicit raw requests. Egress profiles route fuzz traffic through HTTP or SOCKS5 proxies. Flows retain raw request/response evidence.</p></details>
+    <details><summary>POC and OSINT</summary><p>Feeds may be local directories or git URLs. Sync indexes common Nuclei YAML metadata. OSINT watches public GitHub commits and labels security-relevant messages as hints, not verdicts.</p></details>
+    <details><summary>Agent</summary><p>Configure an OpenAI-compatible or Anthropic provider in the Agent tab. Local slash command: <code>/finding &lt;project_id&gt;|&lt;title&gt;|&lt;severity&gt;</code>.</p></details>
+  </div>
+</section>
+</main>
+</div>
+</div>
+<script>
+const $=id=>document.getElementById(id);let token=localStorage.getItem('sentinelToken')||'';let selectedProject=null;let signedInUser='';
+function say(msg,err=false){$('status').textContent=msg;$('status').className=err?'status error':'status'}
+function authHeaders(){return token?{authorization:'Bearer '+token}:{}}async function api(path,opts={}){opts.headers={...(opts.headers||{}),...authHeaders()};if(opts.body&&!opts.headers['content-type'])opts.headers['content-type']='application/json';const r=await fetch(path,opts);const t=await r.text();let j;try{j=JSON.parse(t)}catch{j=t}if(!r.ok)throw new Error((j&&j.error)||r.status+' '+r.statusText);return j}
+function rows(el,items,fn){el.innerHTML=items.map(fn).join('')||'<tr><td class="muted">none</td></tr>'}
+function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
+async function openProbe(name){const path=name==='ready'?'/api/probes/ready':'/api/'+name;try{$('probeOut').textContent=JSON.stringify(await api(path),null,2)}catch(e){$('probeOut').textContent=e.message}}
+document.querySelectorAll('[data-probe]').forEach(b=>b.onclick=()=>openProbe(b.dataset.probe));
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===b?'true':'false'));document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('active',p.id==='pane-'+b.dataset.tab));refresh()});
+$('saveMachineToken').onclick=()=>{token=$('machineToken').value.trim();localStorage.setItem('sentinelToken',token);refresh()};
+$('loginBtn').onclick=async()=>authPost('login');$('bootstrapBtn').onclick=async()=>authPost('bootstrap');
+$('logoutBtn').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST'})}catch{};token='';signedInUser='';localStorage.removeItem('sentinelToken');$('authStatus').textContent='signed out';clearWorkspace();probes()};
+$('createUserBtn').onclick=async()=>{try{const u=await api('/api/users',{method:'POST',body:JSON.stringify({username:$('newUserName').value,password:$('newUserPassword').value})});$('authStatus').textContent='created operator '+u.username;$('newUserName').value='';$('newUserPassword').value=''}catch(e){$('authStatus').textContent=e.message}};
+async function authPost(kind){try{if(kind==='bootstrap'&&!token&&$('machineToken').value.trim())token=$('machineToken').value.trim();const j=await api('/api/auth/'+kind,{method:'POST',body:JSON.stringify({username:$('username').value,password:$('password').value})});token=j.token;localStorage.setItem('sentinelToken',token);signedInUser=j.user.username;$('authStatus').textContent='signed in as '+j.user.username;refresh()}catch(e){$('authStatus').textContent=e.message}}
+async function refreshProjects(){const ps=await api('/api/projects');rows($('projectsBody'),ps,p=>`<tr><td>${p.id}</td><td>${esc(p.name)}</td><td>${esc(p.status)}</td><td><button class="btn small secondary" onclick="selectProject(${p.id})">select</button></td></tr>`);const opts='<option value="">—</option>'+ps.map(p=>`<option value="${p.id}" ${p.id===selectedProject?'selected':''}>${p.id}: ${esc(p.name)}</option>`).join('');['assetProject','findingProject','fuzzProject','egressProject','cmdProject','campaignProject','chatProject','mitmProject'].forEach(id=>$(id).innerHTML=opts);return ps}
+window.selectProject=id=>{selectedProject=id;say('selected project '+id);refresh()};
+$('createProject').onclick=async()=>{await api('/api/projects',{method:'POST',body:JSON.stringify({name:$('newProject').value,description:''})});$('newProject').value='';refresh()};
+async function refreshAssets(){const pid=selectedProject||$('assetProject').value;if(!pid)return rows($('assetsBody'),[],x=>'');const a=await api('/api/assets?project='+pid);rows($('assetsBody'),a,x=>`<tr><td>${esc(x.kind)}</td><td>${esc(x.value)}</td><td>${esc((x.tags||[]).join(', '))}</td></tr>`)}
+$('addAsset').onclick=async()=>{const pid=$('assetProject').value||selectedProject;await api('/api/assets',{method:'POST',body:JSON.stringify({project_id:+pid,kind:$('assetKind').value,value:$('assetValue').value,tags:[],notes:''})});refresh()};
+async function refreshFindings(){const pid=selectedProject||$('findingProject').value;if(!pid)return rows($('findingsBody'),[],x=>'');const fs=await api('/api/findings?project='+pid);rows($('findingsBody'),fs,f=>`<tr><td>${f.id}</td><td>${esc(f.severity)}</td><td>${esc(f.status)}</td><td>${esc(f.title)}</td><td><button class="btn small secondary" onclick="setFinding(${f.id},'confirmed')">confirm</button> <button class="btn small secondary" onclick="setFinding(${f.id},'fixed')">fix</button></td></tr>`)}
+window.setFinding=async(id,status)=>{await api('/api/findings/'+id,{method:'PATCH',body:JSON.stringify({status})});refresh()};
+$('addFinding').onclick=async()=>{const pid=$('findingProject').value||selectedProject;await api('/api/findings',{method:'POST',body:JSON.stringify({project_id:+pid,title:$('findingTitle').value,severity:$('findingSeverity').value})});$('findingTitle').value='';refresh()};
+$('sendFuzz').onclick=async()=>{const pid=$('fuzzProject').value||selectedProject;const j=await api('/api/fuzz/send',{method:'POST',body:JSON.stringify({project_id:pid?+pid:null,raw:$('fuzzRaw').value,tls:$('fuzzTls').checked,egress_profile_id:$('fuzzEgress').value?+$('fuzzEgress').value:null})});say('flow '+j.flow.id+' captured');refreshFlows()};
+async function refreshFlows(){const fs=await api('/api/flows?limit=100');rows($('flowsBody'),fs,f=>`<tr><td>${f.id}</td><td>${esc(f.source)}</td><td>${esc(f.method)}</td><td>${f.status_code??''}</td><td>${esc(f.url)}</td></tr>`)}
+$('refreshFlows').onclick=refreshFlows;
+$('startMitm').onclick=async()=>{const pid=$('mitmProject').value||selectedProject;await api('/api/mitm',{method:'POST',body:JSON.stringify({project_id:+pid,port:+$('mitmPort').value})});refreshMitm()};
+$('stopMitm').onclick=async()=>{await api('/api/mitm',{method:'DELETE'});refreshMitm()};
+async function refreshMitm(){try{$('mitmStatus').textContent=JSON.stringify(await api('/api/mitm'),null,2)}catch(e){$('mitmStatus').textContent=e.message}}
+$('addEgress').onclick=async()=>{const pid=$('egressProject').value||selectedProject;await api('/api/egress',{method:'POST',body:JSON.stringify({project_id:+pid,name:$('egressName').value,kind:$('egressKind').value,host:$('egressHost').value,port:$('egressPort').value?+$('egressPort').value:null})});refreshEgress()};
+async function refreshEgress(){const pid=$('egressProject').value||selectedProject;if(!pid)return;const es=await api('/api/egress?project='+pid);$('egressList').innerHTML=es.map(e=>`<div class="probe">#${e.id} ${esc(e.name)} — ${esc(e.kind)} ${esc(e.host)}:${e.port??''}</div>`).join('');$('fuzzEgress').innerHTML='<option value="">direct</option>'+es.map(e=>`<option value="${e.id}">${esc(e.name)}</option>`).join('')}
+async function refreshApprovals(){const as=await api('/api/approvals');$('approvalsList').innerHTML=as.map(a=>`<div class="probe"><b>#${a.id} ${esc(a.status)}</b> ${esc(a.command)}<br><span class="muted">${esc(a.reason)} ${esc(a.created_at)}</span>${a.status==='pending'?`<br><button class="btn small" onclick="decide(${a.id},'approve')">approve+execute</button> <button class="btn small danger" onclick="decide(${a.id},'deny')">deny</button>`:''}</div>`).join('')||'<p class="muted">none</p>'}
+window.decide=async(id,verdict)=>{const j=await api('/api/approvals/'+id+'/decision',{method:'POST',body:JSON.stringify({verdict})});say('decision recorded; executions: '+(j.executions||[]).length);refresh()};
+$('refreshApprovals').onclick=refreshApprovals;
+$('requestCommand').onclick=async()=>{const pid=$('cmdProject').value||selectedProject;const j=await api('/api/tools/run-command',{method:'POST',body:JSON.stringify({project_id:+pid,command:$('cmdText').value,reason:$('cmdReason').value})});say('approval '+j.approval.id+' pending')};
+async function refreshRuns(){const rs=await api('/api/tools/runs?limit=100');rows($('runsBody'),rs,r=>`<tr><td>${r.id}</td><td>${esc(r.tool)}</td><td>${esc(r.status)}</td><td><pre class="probe">${esc((r.output||'').slice(0,500))}</pre></td></tr>`)}
+$('refreshRuns').onclick=refreshRuns;
+async function refreshAudit(){const as=await api('/api/audit');rows($('auditBody'),as.slice(0,100),a=>`<tr><td>${esc(a.created_at)}</td><td>${esc(a.actor)}</td><td>${esc(a.action)}</td><td>${esc(a.subject)}</td></tr>`)}
+$('refreshAudit').onclick=refreshAudit;
+async function searchPocs(){const ps=await api('/api/pocs?q='+encodeURIComponent($('pocQuery').value));rows($('pocsBody'),ps,p=>`<tr><td>${p.id}</td><td>${esc(p.template_id)}</td><td>${esc(p.severity)}</td><td>${esc(p.name)}</td></tr>`)}
+$('searchPocs').onclick=searchPocs;$('addFeed').onclick=async()=>{await api('/api/poc-feeds',{method:'POST',body:JSON.stringify({name:$('feedName').value,url:$('feedUrl').value})});refreshIntel()};
+async function refreshIntel(){try{$('feedsList').innerHTML=(await api('/api/poc-feeds')).map(f=>`<div class="probe">#${f.id} ${esc(f.name)} <button class="btn small secondary" onclick="syncFeed(${f.id})">sync</button></div>`).join('');$('osintStatus').textContent=JSON.stringify(await api('/api/osint/status'),null,2);rows($('osintBody'),await api('/api/osint/repos'),r=>`<tr><td>${r.id}</td><td>${esc(r.repo)}</td><td>${esc(r.branch)}</td></tr>`)}catch(e){say(e.message,true)}}
+window.syncFeed=async id=>{const j=await api('/api/poc-feeds/'+id+'/sync',{method:'POST'});say('indexed '+j.indexed+' templates');searchPocs()};
+$('addWatch').onclick=async()=>{await api('/api/osint/repos',{method:'POST',body:JSON.stringify({repo:$('osintRepo').value,branch:$('osintBranch').value})});refreshIntel()};
+$('createCampaign').onclick=async()=>{const pid=$('campaignProject').value||selectedProject;await api('/api/campaigns',{method:'POST',body:JSON.stringify({project_id:+pid,name:$('campaignName').value,objective:$('campaignObjective').value,targets:$('campaignTargets').value.split('\n').map(x=>x.trim()).filter(Boolean)})});refreshCampaigns()};
+async function refreshCampaigns(){const pid=$('campaignProject').value||selectedProject;if(!pid)return;rows($('campaignsBody'),await api('/api/campaigns?project='+pid),c=>`<tr><td>${c.id}</td><td>${esc(c.name)}</td><td>${esc(c.status)}</td><td><button class="btn small secondary" onclick="launchCampaign(${c.id})">launch</button></td></tr>`)}
+window.launchCampaign=async id=>{const j=await api('/api/campaigns/'+id+'/launch',{method:'POST'});say('queued '+j.queued+' campaign tasks')};
+$('saveLlm').onclick=async()=>{await api('/api/agent/settings',{method:'PUT',body:JSON.stringify({provider:$('llmProvider').value,endpoint:$('llmEndpoint').value,model:$('llmModel').value,api_key:$('llmKey').value})});$('llmKey').value='';refreshAgent()};
+async function refreshAgent(){$('llmList').innerHTML=(await api('/api/agent/settings')).map(s=>`<div class="probe">${esc(s.provider)} — ${esc(s.model)} ${s.api_key_set?'key set':'no key'}</div>`).join('')}
+$('newChat').onclick=async()=>{const pid=$('chatProject').value||selectedProject;const j=await api('/api/sessions',{method:'POST',body:JSON.stringify({project_id:pid?+pid:null,title:$('chatTitle').value})});$('chatId').value=j.id};
+$('sendChat').onclick=async()=>{const id=$('chatId').value;const j=await api('/api/sessions/'+id+'/messages',{method:'POST',body:JSON.stringify({content:$('chatMessage').value})});$('chatLog').textContent+='\n\nyou: '+$('chatMessage').value+'\n\nsentinel: '+j.reply;$('chatMessage').value=''};
+function clearWorkspace(){['projectsBody','assetsBody','findingsBody','flowsBody','runsBody','auditBody','pocsBody','osintBody','campaignsBody'].forEach(id=>$(id).innerHTML='');['approvalsList','egressList','feedsList','llmList'].forEach(id=>$(id).innerHTML='');say('signed out')}
+async function probes(){for(const [id,path] of [['healthBadge','/api/health'],['readyBadge','/api/probes/ready']]){try{await fetch(path);$(id).textContent=id==='healthBadge'?'health ok':'ready ok';$(id).classList.add('ok')}catch{$(id).textContent='offline'}}$('authBadge').textContent=signedInUser?'operator: '+signedInUser:(token?'machine token active':'signed out')}
+async function refresh(){if(!token){say('save a machine token or sign in');return}try{await refreshProjects();await Promise.allSettled([refreshAssets(),refreshFindings(),refreshFlows(),refreshEgress(),refreshMitm(),refreshApprovals(),refreshRuns(),refreshAudit(),refreshIntel(),refreshCampaigns(),refreshAgent()]);say('ready')}catch(e){say(e.message,true)}}
+probes();if(token)refresh();
+</script>
+</body>
+</html>

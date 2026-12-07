@@ -9,6 +9,7 @@ import gleam/int
 import gleam/io
 import gleam_sentinel/config.{type Config}
 import gleam_sentinel/db
+import gleam_sentinel/mitm
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
 import gleam_sentinel/version
@@ -34,9 +35,6 @@ pub fn serve(config: Config) -> Nil {
     }
   }
 
-  let assert Ok(orchestrator_subject) = orchestrator.start()
-  let assert Ok(watcher_subject) = watcher.start(config.osint_poll_ms)
-
   let api_token = case auth.ensure_token(config.data_dir) {
     Ok(token) -> token
     Error(auth.TokenUnavailable) -> {
@@ -48,12 +46,18 @@ pub fn serve(config: Config) -> Nil {
     }
   }
 
+  let assert Ok(orchestrator_subject) = orchestrator.start(connection)
+  let assert Ok(mitm_subject) = mitm.start(connection, api_token)
+  let assert Ok(watcher_subject) =
+    watcher.start(config.osint_poll_ms, connection)
+
   let ctx =
     Context(
       db: connection,
       config: config,
       api_token: api_token,
       orchestrator: orchestrator_subject,
+      mitm: mitm_subject,
       watcher: watcher_subject,
     )
 

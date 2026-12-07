@@ -1,73 +1,65 @@
 # Architecture
 
-## Trapezius of the system
-
 ```text
-                    ┌──────────────────────────────┐
-                    │        web console UI        │  (phase 2; placeholder now)
-                    └──────────────┬───────────────┘
-                                   │ JSON over HTTP
-                    ┌──────────────▼───────────────┐
-                    │ web/router  (wisp on mist)   │
-                    └──┬─────────┬─────────┬────┬──┘
-       ┌───────────────┘         │         │    └──────────────┐
-       ▼                         ▼         ▼                    ▼
-┌─────────────┐          ┌───────────┐ ┌────────────┐   ┌────────────────┐
-│   stores    │          │ orchestr. │ │ osint      │   │   agent        │
-│ (sqlight)   │          │  actor    │ │ watcher    │   │   runtime(6)   │
-└──────┬──────┘          └───────────┘ │  actor     │   └───────┬────────┘
-       ▼                               └────────────┘           │
-┌─────────────────────┐      ┌──────────────┐         ┌────────▼─────────┐
-│ SQLite (sentinel.db) │◀──── │ approvals +  │         │ tool executors   │
-│ WAL, per-engagement  │      │ audit trail  │         │ (fuzz, cmd, ...)  │
-└─────────────────────┘      └──────────────┘         └──────────────────┘
+                 ┌────────────────────────────┐
+                 │ priv/static console UI     │
+                 └─────────────┬──────────────┘
+                               │ JSON over HTTP
+                 ┌─────────────▼──────────────┐
+                 │ web/router (wisp on mist)  │
+                 └──┬───────┬────────┬───────┬┘
+       ┌────────────┘       │        │       └─────────────┐
+       ▼                    ▼        ▼                     ▼
+┌─────────────┐      ┌───────────┐ ┌────────────┐   ┌──────────────┐
+│ stores      │      │ orchestr. │ │ osint      │   │ mitm manager │
+│ (sqlight)   │      │ actor     │ │ watcher    │   │ + glisten    │
+└──────┬──────┘      └─────┬─────┘ └─────┬──────┘   └──────┬───────┘
+       ▼                   ▼             ▼                 ▼
+┌────────────────────────────────────────────────────────────────┐
+│ SQLite data/sentinel.db + data/workspaces + evidence + feeds   │
+└────────────────────────────────────────────────────────────────┘
 ```
 
-(ASCII diagram; keep it as plain as the repo.)
+## Layers
 
-## Layers and rules
+1. `model/` — pure domain types, row decoders, JSON encoders, and state machines.
+2. `store/` — all SQL. Writes read back domain records where practical. Shared row helpers live in `store/sql.gleam`.
+3. `web/` — routing, auth boundary, request decoders, response shaping, and approval-bound tool orchestration.
+4. Actors — orchestrator executes persisted tasks; OSINT watcher self-reschedules GitHub polls; MITM manager owns listener state.
+5. Runtime/feature modules — workspace command execution, WebFuzz/egress, POC sync, LLM provider clients, evidence/report handling.
 
-1. **`model/`** — pure types with three duties: the type itself, a raw SQL row decoder (positional `decode.field(0, …)` matching the select order), and a JSON encoder. No SQL strings here, no HTTP here.
-2. **`store/`** — one module per aggregate table group. All SQL lives here. `store/projects` is the canonical shape: `list`, `get`, `create`, `set_status`, `delete`. Writes read back the record (via `last_insert_rowid()`) so callers always receive domain values, never ids alone.
-3. **Actors** (`orchestrator.gleam`, `osint/watcher.gleam`) — own in-memory state and a message protocol with `GetSnapshot`-style request messages answered via `process.call` subjects. Long-running work goes here, never in HTTP handler processes beyond quick calls.
-4. **`web/`** — routes, input decoders, response shaping. Handlers receive a `Context` (db connection, config, actor subjects) — the single composition point is `app.serve`.
-5. **Feature modules** (`fuzz.gleam`, `mitm.gleam`, `agent.gleam`) — the subsystem seams with typed contracts fixed early so later phases touch implementation only, not call sites.
+Rules remain strict: handlers do not embed SQL, stores know nothing about HTTP, and models know neither.
 
-Rules of thumb:
-- Handlers never embed SQL; stores never know HTTP; models know neither.
-- Every state change worth reviewing writes an `audit_log` row via `store/approvals.audit_record` (or inside `decide`).
-- One-way state machines (approval decided-once, task lifecycle) live in the `model` so stores and actors both inherit the invariants.
+## Security composition
 
-## Data model (SQLite)
+- `web/auth.gleam` gates every non-open API route. Accepted credentials are the machine bearer token or a live row in `console_sessions`.
+- `web/tools.gleam` binds executable work to pending `tool_runs` rows. Rows complete only after their approval is irreversibly approved.
+- `runtime.gleam` executes approved commands through `/bin/sh` with the port working directory set to `data/workspaces/p<numeric project id>`.
+- `audit_log` is append-only; there is intentionally no mutation route.
+- LLM keys live in SQLite and are never returned by the settings API.
 
-Per engagement one database file (default `data/sentinel.db`):
+## Data model additions beyond phase 1
 
-- `projects` — the isolation scope; nearly everything references a project with `on delete cascade`.
-- `assets` (+kind: domain/ip/service/url), `findings` (severity, cvss, status, evidence JSON) — the reporting core.
-- `approvals` — command requests with mode/status decided_at; `audit_log` — append-only trail.
-- `pocs`, `poc_feeds` — Nuclei template catalog and subscription sources.
-- `osint_repos`, `osint_events` — watch list + detected commit events.
-- `tasks` — orchestrator unit-of-work records with lifecycle status.
-- `flows` — captured/sent HTTP exchanges with raw text evidence.
-- `chat_sessions`, `chat_messages` — agent conversations replayed as model context.
+- `users`, `console_sessions` — operator authentication.
+- `tool_runs` — approval-bound executable work and output.
+- `egress_profiles` — project-scoped direct/HTTP/SOCKS5/VPN route configuration.
+- `campaigns`, `campaign_targets`, `devices` — campaign orchestration and device inventory.
+- `model_settings` — provider endpoint/model/key configuration.
 
-Migrations: `db.gleam` `migrations` const, version records in `schema_migrations`; schema changes append a new `(version, ddl)` tuple. `pragma journal_mode=wal` and `foreign_keys=on` are applied at migrate time.
-
-## HTTP wiring
-
-wisp 2 on mist 6 (`wisp_mist.handler`) — wisp gives body parsing (`require_json` with stdlib decoders), logging, crash rescue; mist owns the socket. The router pattern-matches `(request.method, request.path_segments(request))` directly — no macro framework on purpose; the case list doubles as the API table.
+Migrations append `(version, ddl)` in `db.gleam`; existing migrations are never rewritten.
 
 ## Concurrency model
 
-Everything interactive is request-scoped except the two actors:
+- HTTP requests are request-scoped and quick.
+- The orchestrator synchronously executes a task inside its actor and persists `running` → `completed|failed` plus result text.
+- The OSINT watcher self-schedules with `process.send_after` and records only unseen commit SHAs.
+- The MITM listener uses a glisten acceptor pool. Each authenticated plaintext HTTP connection is forwarded once, recorded as a flow, answered, and closed. CONNECT is explicitly rejected with 501.
 
-- **Orchestrator** — queue runner; phase 6 replaces its stub executor with the agent runtime + tool calls, persisting through `store/tasks`.
-- **OSINT watcher** — self-reschedules via `process.send_after`; phase 5 fills `poll/1` with provider API calls and `store/osint.record_event`.
+The actors are currently started directly in `app.serve` rather than beneath a richer supervision tree; that remains roadmap work.
 
-Supervision: actors start unsupervised in the scaffold (`let assert Ok(...)` in `app.serve`). Phase 6/7 move them under `gleam/otp/supervisor` when restart policy matters.
+## Explicit limits
 
-## Security posture of the scaffold itself
-
-- Console binds `127.0.0.1` by default. Authentication is the bearer-token gate in `web/auth.gleam`: every `/api` route except the open probes (`/api/health`, `/api/version`, the console page) requires `Authorization: Bearer <token>`. The comparison is constant-time (`crypto.secure_compare` over the raw bytes) and fails closed on an empty configured token. The token comes from `SENTINEL_TOKEN`, or is generated on first boot into `data/sentinel.token` with owner-only permissions (0600). Phase 2 replaces this static token with user accounts, sessions and TOTP.
-- Secret key base is generated per boot (fine while there are no cookies to keep; becomes persistent in phase 2).
-- The DB runs with WAL; the data directory is the trust boundary for now — keep one per engagement.
+- Working-directory workspace confinement is not container isolation.
+- MITM is plaintext HTTP only; TLS interception and opaque CONNECT tunneling are not implemented.
+- Agent execution is a completion client plus local slash command, not yet a model-native tool loop.
+- Device inventory is not an adb/iOS bridge.

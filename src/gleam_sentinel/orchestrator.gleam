@@ -1,21 +1,25 @@
-//// The orchestrator: a BEAM actor that owns the in-memory task queue and
-//// drives the task lifecycle (`model/task`).
+//// The orchestrator: a BEAM actor that owns task execution and drives the
+//// one-way task lifecycle (`model/task`) while persisting results.
 ////
-//// In the scaffold, enqueueing a task runs it through a stub executor
-//// that walks the `Queued -> Running -> Completed` transitions and
-//// returns a placeholder result. This is the seam where the agent
-//// runtime (phase 6) plugs in: it will pop queued tasks, execute them
-//// with the agent + approval gates, and write real results back to the
-//// store. The actor exists now so supervision and API wiring are correct
-//// from day one.
+//// The executor is deliberately conservative. General prompts are answered
+//// by the configured LLM provider. Target-side effects are not executed from
+//// prompt text: they remain approval-gated tools in `web/tools.gleam`. If no
+//// provider is configured the task fails with a transparent reason rather
+//// than fabricated output.
 
 import gleam/erlang/process.{type Subject}
+import gleam/option.{None, Some}
 import gleam/otp/actor
+import gleam_sentinel/agent.{ChatMessage, System, User}
+import gleam_sentinel/agent/llm
 import gleam_sentinel/model/task
+import gleam_sentinel/store/model_settings
+import gleam_sentinel/store/tasks
+import sqlight
 
 pub type Message {
-  /// Queue a task for execution.
-  Enqueue(prompt: String)
+  /// Queue a persisted task for execution.
+  Enqueue(task_id: Int, prompt: String)
   /// Ask for a snapshot of the queue.
   GetSnapshot(reply_with: Subject(Snapshot))
 }
@@ -26,12 +30,14 @@ pub type Snapshot {
 }
 
 pub type State {
-  State(runs: Int, completed: Int, failed: Int)
+  State(db: sqlight.Connection, runs: Int, completed: Int, failed: Int)
 }
 
-pub fn start() -> Result(Subject(Message), actor.StartError) {
+pub fn start(
+  connection: sqlight.Connection,
+) -> Result(Subject(Message), actor.StartError) {
   let started =
-    actor.new(State(runs: 0, completed: 0, failed: 0))
+    actor.new(State(db: connection, runs: 0, completed: 0, failed: 0))
     |> actor.on_message(handle_message)
     |> actor.start
   case started {
@@ -45,23 +51,16 @@ fn handle_message(
   message: Message,
 ) -> actor.Next(State, Message) {
   case message {
-    Enqueue(prompt) -> {
-      // Stub executor. The agent runtime replaces the body of this
-      // branch in phase 6; until then the lifecycle transitions below
-      // exercise the model on every enqueue.
-      case stub_run(prompt) {
-        task.Completed ->
-          actor.continue(State(
-            state.runs + 1,
-            state.completed + 1,
-            state.failed,
-          ))
-        _ ->
-          actor.continue(State(
-            state.runs + 1,
-            state.completed,
-            state.failed + 1,
-          ))
+    Enqueue(task_id, prompt) -> {
+      case execute(state.db, task_id, prompt) {
+        Ok(_) ->
+          actor.continue(
+            State(..state, runs: state.runs + 1, completed: state.completed + 1),
+          )
+        Error(_) ->
+          actor.continue(
+            State(..state, runs: state.runs + 1, failed: state.failed + 1),
+          )
       }
     }
     GetSnapshot(reply_with) -> {
@@ -78,20 +77,41 @@ fn handle_message(
   }
 }
 
-/// Run the task lifecycle in memory with a placeholder result.
-fn stub_run(prompt: String) -> task.TaskStatus {
-  let final = case task.advance(task.Queued) {
-    Ok(task.Running) ->
-      case task.advance(task.Running) {
-        Ok(done) -> done
-        Error(_) -> task.Failed
+fn execute(
+  connection: sqlight.Connection,
+  task_id: Int,
+  prompt: String,
+) -> Result(Nil, String) {
+  let _ = tasks.set_task_status(connection, task_id, task.Running)
+  let result = case model_settings.active(connection) {
+    Ok(Some(settings)) ->
+      case
+        llm.complete(settings, [
+          ChatMessage(
+            System,
+            "You are Sentinel's orchestrator for authorized security testing. Answer the operator's task accurately. Do not claim target-side actions were performed; those require approval-gated tools.",
+          ),
+          ChatMessage(User, prompt),
+        ])
+      {
+        Ok(text) -> Ok(text)
+        Error(error) -> Error("provider error: " <> describe_llm_error(error))
       }
-    // advance only returns Running from Queued; anything else is a bug
-    // in the lifecycle and is surfaced as a failed run.
-    Ok(_) | Error(_) -> task.Failed
+    Ok(None) ->
+      Error("no LLM provider configured; configure PUT /api/agent/settings")
+    Error(_) -> Error("model settings could not be read")
   }
-  let _ = prompt
-  final
+  case result {
+    Ok(text) ->
+      case tasks.set_task_result(connection, task_id, task.Completed, text) {
+        Ok(Nil) -> Ok(Nil)
+        Error(_) -> Error("result could not be persisted")
+      }
+    Error(reason) -> {
+      let _ = tasks.set_task_result(connection, task_id, task.Failed, reason)
+      Error(reason)
+    }
+  }
 }
 
 /// Convenience wrapper for API handlers: ask the orchestrator for its
@@ -101,6 +121,19 @@ pub fn snapshot(orchestrator: Subject(Message)) -> Snapshot {
 }
 
 /// Fire-and-forget enqueue used by the tasks API.
-pub fn send_enqueue(orchestrator: Subject(Message), prompt: String) -> Nil {
-  process.send(orchestrator, Enqueue(prompt))
+pub fn send_enqueue(
+  orchestrator: Subject(Message),
+  task_id: Int,
+  prompt: String,
+) -> Nil {
+  process.send(orchestrator, Enqueue(task_id, prompt))
+}
+
+fn describe_llm_error(error: llm.LlmError) -> String {
+  case error {
+    llm.NotConfigured -> "not configured"
+    llm.EmptyApiKey -> "API key is empty"
+    llm.InvalidResponse -> "provider response could not be decoded"
+    llm.HttpFailed(reason) -> reason
+  }
 }

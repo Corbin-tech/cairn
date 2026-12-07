@@ -1,74 +1,99 @@
-# Roadmap
+# Roadmap and implementation status
 
-The scaffold intentionally includes a typed home for every reference-system capability. Phases are ordered so each builds on the last and stays independently useful.
+Statuses are intentionally explicit. “Partial” items are exposed as such in the API/docs rather than presented as complete.
 
-## Phase 0 — Scaffold (done)
+## Phase 0 — Scaffold: done
 
-Done:
-- Project layout, manifest, SQLite schema + migration runner, CI.
-- Domain models with legal-value state machines (severities, statuses, approval modes, task lifecycle).
-- Store layer for every table (projects as the canonical exemplar).
-- Actor layer: orchestrator queue (stub executor), OSINT watcher (self-scheduling no-op poll).
-- Web API: all resource routes; project→asset→finding→dashboard→approval→audit vertical slice verified end to end; WebFuzz send verified against a live host.
-- Raw HTTP parser + renderer with tests; chat + tool-registry contracts in `agent.gleam`.
-- API bearer-token gate (`web/auth.gleam`): every `/api` route except `health`, `version` and the console page requires `Authorization: Bearer <token>` — constant-time compare, fail-closed on an empty token; the token comes from `SENTINEL_TOKEN` or is generated on first boot into `data/sentinel.token` (0600).
-- 58 passing tests.
+- Project layout, manifest, SQLite schema/migrations, CI, tests.
+- Domain models, state machines, stores, actor seams, router/context/input structure.
 
-## Phase 1 — Core CRUD + report polish (done)
+## Phase 1 — Core CRUD + report polish: done
 
-- Finding review workflow: validated transitions (open → confirmed → fixed, false-positive and reopen paths; see `model/finding.can_transition`), enforced in the store with a status-guarded update so concurrent reviewers cannot skip states. Conflicts surface as 409 with the current state.
-- Evidence attachments on disk under `data/evidence/<finding_id>/`: sanitised, digest-prefixed file names, sha256 + size + content-type catalogued in the `finding_evidence` table (migration 2), download route serves the stored bytes.
-- Asset tags stored as JSON arrays (migration 2) with filter endpoints: `GET /api/assets?project=&kind=&tag=&value=`.
-- Markdown report export per project — findings grouped by severity, asset inventory, recent audit tail: `GET /api/projects/:id/report.md`.
-- Session-scoped approval mode: `GET`/`PATCH /api/sessions/:id` (`manual|auto|ai`); approval requests carrying a `session_id` inherit the session's mode server-side — callers never set a mode.
-- Exit criteria met: an engagement can be recorded (findings, evidence, review workflow) and exported without touching the DB manually.
+- Projects/assets/findings/evidence, review transitions, Markdown report, audit trail.
+- Session-scoped approval mode and decide-once approvals.
 
-## Phase 2 — Console UI + user auth
+## Phase 2 — Console UI + user auth: done with follow-ups
 
-- Serve a static web UI (single-page, no build step yet: hand-rolled or htmx-style) on top of the existing API; the console placeholder page becomes the dashboard.
-- User accounts for the console: hashed credentials in a `users` table, first-run bootstrap flow, secret key persisted under `data/`. The phase-1 static bearer token (`web/auth.gleam`) remains as the machine-to-machine gate.
-- Exit criteria: a second operator can use the tool without curl.
+Implemented:
+- Single-page console (`priv/static/console.html`) covering dashboard, traffic, operations, intelligence, agent, and help.
+- First-user bootstrap, login, PBKDF2 password hashes, 12-hour sessions, machine-token compatibility.
+- Open probes plus machine-readable `/api/help`.
 
-## Phase 3 — MITM
+Follow-ups:
+- Password change, richer operator administration, CSRF/cookie-session hardening if cookie auth is added later.
 
-- glisten TCP listener as explicit HTTP proxy; per-project capture into `flows`.
-- CONNECT interception with a generated per-project CA cert (documented trust-store install); refuse opaque-tunnel recording otherwise.
-- Raw-socket send path for WebFuzz so wire bytes are byte-exact (replaces hackney for fuzz when fidelity matters).
-- Flow viewer API filters (method/status/host) + "send to fuzz" endpoint.
-- Exit criteria: browser traffic shows up live in the flow list and replays from fuzz.
+## Phase 3 — MITM: partial
 
-## Phase 4 — Egress + proxies
+Implemented:
+- glisten explicit HTTP proxy listener (`POST /api/mitm`).
+- Plaintext HTTP forwarding and per-project flow capture.
+- Explicit 501 for CONNECT/TLS interception.
 
-- Project-scoped egress profiles (SOCKS5/HTTP via ports or hackney's proxy options; WireGuard/OpenVPN delegated to a local tun manager or shell-out with approval).
-- WebFuzz route selection (direct / project proxy / MITM).
-- Exit criteria: a fuzz request visibly exits through the selected project route.
+Not yet implemented:
+- Per-project CA generation and TLS interception.
+- Opaque CONNECT tunneling.
+- Byte-exact raw-socket WebFuzz mode.
+- Multi-project listener demultiplexing.
 
-## Phase 5 — POC library + OSINT
+## Phase 4 — Egress + proxies: partial
 
-- Nuclei template sync from feeds (git clone or raw file fetch, indexes `id`, `name`, `severity`, `tags` from template front matter — YAML parsing dependency decision lands here), POC search already exists.
-- Template execution via subprocess (approval-gated) with output parsing into findings.
-- OSINT poller body in `osint/watcher.poll`: GitHub API walk of new commits, event recording, simple rule hints (security keywords → verdict suggestions).
-- Exit criteria: a watched repo's security-relevant commit appears in `osint_events`.
+Implemented:
+- Project-scoped HTTP/SOCKS5/direct profiles.
+- WebFuzz egress route selection and validation.
 
-## Phase 6 — Agent runtime
+Not yet implemented:
+- WireGuard/OpenVPN tunnel-manager integration.
+- Per-route health checks and automatic failover.
 
-- Provider-agnostic chat completion client (OpenAI-compatible + Anthropic wire formats) with streaming to the console.
-- Tool loop for `agent.default_tools` against real store/fuzz functions; every `requires_approval` tool call enforced through the approval workflow.
-- Model settings endpoint (API key storage), supervision of stuck sessions, goal continuation across restarts.
-- Exit criteria: a session performs a scoped task (e.g., "check headers of these URLs", "record finding") gated by approvals.
+## Phase 5 — POC library + OSINT: implemented core
 
-## Phase 7 — Workspaces / containers
+Implemented:
+- Local-directory/git POC feeds, template metadata indexing.
+- Approval-gated Nuclei execution and JSONL-to-findings import.
+- GitHub commit polling with security-keyword hints.
 
-- Per-project workspace isolation (Docker or jail-based) behind a `runtime` port module; `run_command` tool executes inside the workspace only.
-- Supervised actor tree for all services.
-- Exit criteria: agent tool `run_command` executes in the project workspace, cross-project contamination impossible.
+Caveats:
+- Template metadata parser is deliberately small/line-oriented, not a complete YAML implementation.
+- OSINT hints are triage hints, not vulnerability verdicts.
 
-## Phase 8 — Devices + campaigns
+## Phase 6 — Agent runtime: partial
 
-- Device bridges (Android via adb/ship, iOS via idevice*) as tool providers — requires physical rig; only after runtime proven.
-- Campaign/engagement mode: multi-target projects, shared asset pool, per-target task fanning.
+Implemented:
+- Model settings store/endpoints; keys are write-only over the API.
+- OpenAI-compatible and Anthropic completion clients.
+- Persistent chat messages with truthful no-provider/provider-error responses.
+- `/finding` operator command.
+- LLM-backed orchestrator task execution with persisted task results.
+
+Not yet implemented:
+- Streaming responses.
+- Model-native tool loop for `run_command`, `send_raw_http`, and `record_finding`.
+- AI approval reviewer; `ai` mode still fails closed to manual.
+- Session supervision/goal continuation across restarts.
+
+## Phase 7 — Workspaces: partial
+
+Implemented:
+- Per-project workspace directories.
+- Approval-gated command execution inside the correct workspace.
+- Fixed-timeout Erlang port runner and one-shot tool completion.
+
+Not yet implemented:
+- Docker/jail isolation, resource limits, network policy, or syscall sandboxing.
+- Workspace reset/export lifecycle.
+
+## Phase 8 — Devices + campaigns: partial
+
+Implemented:
+- Device inventory records.
+- Campaigns, targets, launch fanout into persisted orchestrator tasks.
+
+Not yet implemented:
+- adb or iOS device bridges.
+- Per-target task dependency graph and richer campaign reporting.
 
 ## Deliberately out of scope
 
-- Attacking unowned systems — every phase keeps the authorization gate; see `docs/security.md`.
-- Cloud attack-surface mapping (the reference system's IaC features are covered better by dedicated tooling).
+- Attacking unowned systems or systems without written authorization.
+- Autonomous crawling/exploitation.
+- Cloud attack-surface mapping better served by dedicated tooling.

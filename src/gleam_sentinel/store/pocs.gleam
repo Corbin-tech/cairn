@@ -5,7 +5,7 @@
 //// (see docs/roadmap.md).
 
 import gleam/dynamic/decode
-import gleam/option.{type Option}
+import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/asset
 import gleam_sentinel/model/poc
 import gleam_sentinel/store/sql.{nil_decoder, unexpected}
@@ -26,6 +26,26 @@ pub fn search(
     with: [sqlight.text(pattern), sqlight.text(pattern), sqlight.text(pattern)],
     expecting: poc.decoder(),
   )
+}
+
+pub fn get(
+  connection: sqlight.Connection,
+  id: Int,
+) -> Result(Option(poc.Poc), sqlight.Error) {
+  case
+    sqlight.query(
+      "select id, template_id, name, severity, tags, path, feed_id, synced_at
+       from pocs where id = ?",
+      on: connection,
+      with: [sqlight.int(id)],
+      expecting: poc.decoder(),
+    )
+  {
+    Ok([]) -> Ok(None)
+    Ok([found]) -> Ok(Some(found))
+    Ok(_) -> Ok(None)
+    Error(error) -> Error(error)
+  }
 }
 
 pub fn create(
@@ -54,6 +74,80 @@ pub fn create(
     )
   {
     Ok(_) -> fetch_last(connection)
+    Error(error) -> Error(error)
+  }
+}
+
+pub fn get_feed(
+  connection: sqlight.Connection,
+  id: Int,
+) -> Result(Option(#(Int, String, String, Bool)), sqlight.Error) {
+  case
+    sqlight.query(
+      "select id, name, url, enabled from poc_feeds where id = ?",
+      on: connection,
+      with: [sqlight.int(id)],
+      expecting: feed_decoder(),
+    )
+  {
+    Ok([]) -> Ok(None)
+    Ok([feed]) -> Ok(Some(feed))
+    Ok(_) -> Ok(None)
+    Error(error) -> Error(error)
+  }
+}
+
+/// Insert or refresh a template catalog row, keyed by template id and feed.
+pub fn upsert(
+  connection: sqlight.Connection,
+  template_id: String,
+  name: String,
+  severity: String,
+  tags: List(String),
+  path: String,
+  feed_id: Option(Int),
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "insert into pocs (template_id, name, severity, tags, path, feed_id, synced_at)
+       values (?, ?, ?, ?, ?, ?, datetime('now'))
+       on conflict(template_id) do update set
+         name = excluded.name,
+         severity = excluded.severity,
+         tags = excluded.tags,
+         path = excluded.path,
+         feed_id = excluded.feed_id,
+         synced_at = datetime('now')",
+      on: connection,
+      with: [
+        sqlight.text(template_id),
+        sqlight.text(name),
+        sqlight.text(severity),
+        sqlight.text(asset.encode_tags(tags)),
+        sqlight.text(path),
+        sqlight.nullable(sqlight.int, feed_id),
+      ],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
+pub fn mark_feed_synced(
+  connection: sqlight.Connection,
+  id: Int,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "update poc_feeds set last_synced_at = datetime('now') where id = ?",
+      on: connection,
+      with: [sqlight.int(id)],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
     Error(error) -> Error(error)
   }
 }

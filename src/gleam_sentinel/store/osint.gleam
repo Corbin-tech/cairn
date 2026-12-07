@@ -6,6 +6,7 @@
 
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
+import gleam/result
 import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
 
@@ -108,7 +109,7 @@ pub fn add_repo(
   }
 }
 
-/// Record a detected commit and advance the repo's `last_seen_sha`.
+/// Record a detected commit. The watcher advances `last_seen_sha` after the batch is persisted.
 pub fn record_event(
   connection: sqlight.Connection,
   repo_id: Int,
@@ -133,19 +134,62 @@ pub fn record_event(
           expecting: event_decoder(),
         )
       {
-        Ok([event]) ->
-          case
-            sqlight.query(
-              "update osint_repos set last_seen_sha = ? where id = ?",
-              on: connection,
-              with: [sqlight.text(sha), sqlight.int(repo_id)],
-              expecting: nil_decoder(),
-            )
-          {
-            Ok(_) -> Ok(event)
-            Error(error) -> Error(error)
-          }
+        Ok([event]) -> Ok(event)
         Ok(_) -> Error(unexpected("inserted event could not be read back"))
+        Error(error) -> Error(error)
+      }
+    Error(error) -> Error(error)
+  }
+}
+
+pub fn mark_seen(
+  connection: sqlight.Connection,
+  repo_id: Int,
+  sha: String,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "update osint_repos set last_seen_sha = ? where id = ?",
+      on: connection,
+      with: [sqlight.text(sha), sqlight.int(repo_id)],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
+/// Record an event with a triage verdict. Kept separate from the original
+/// helper so older callers retain the default `unknown` verdict.
+pub fn record_event_with_verdict(
+  connection: sqlight.Connection,
+  repo_id: Int,
+  sha: String,
+  summary: String,
+  verdict: String,
+) -> Result(Event, sqlight.Error) {
+  use event <- result.try(record_event(connection, repo_id, sha, summary))
+  case
+    sqlight.query(
+      "update osint_events set verdict = ? where id = ?",
+      on: connection,
+      with: [sqlight.text(verdict), sqlight.int(event.id)],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) ->
+      case
+        sqlight.query(
+          "select id, repo_id, sha, summary, verdict, created_at
+           from osint_events where id = ?",
+          on: connection,
+          with: [sqlight.int(event.id)],
+          expecting: event_decoder(),
+        )
+      {
+        Ok([updated]) -> Ok(updated)
+        Ok(_) -> Error(unexpected("updated event could not be read back"))
         Error(error) -> Error(error)
       }
     Error(error) -> Error(error)

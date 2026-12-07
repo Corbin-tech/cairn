@@ -1,9 +1,10 @@
 //// The WebFuzz sender: parse a raw request, send it through the HTTP
 //// client, record the exchange as a flow.
 ////
-//// Routes (direct, per-project proxy egress, MITM capture) arrive with
-//// proxy management (phase 4). The scaffold always sends direct.
+//// Routes are selected by the web layer: direct by default, or a
+//// project-scoped proxy profile resolved before calling `send`.
 
+import gleam/bit_array
 import gleam/hackney
 import gleam/http
 import gleam/http/request.{type Request}
@@ -27,6 +28,7 @@ pub fn send(
   project_id: Option(Int),
   raw_request: String,
   use_tls: Bool,
+  proxy_url: Option(String),
 ) -> Result(flow.Flow, SendError) {
   use request <- result.try(
     raw.parse_request(raw_request) |> result.map_error(ParseError),
@@ -35,7 +37,7 @@ pub fn send(
     True -> request.set_scheme(request, http.Https)
     False -> request
   }
-  use response <- result.try(send_request(request))
+  use response <- result.try(send_request_via(request, proxy_url))
   let sent = raw.render_request(request)
   let received = raw.render_response(response)
   flows.record(
@@ -60,5 +62,44 @@ pub fn send_request(
   case hackney.send(request) {
     Ok(response) -> Ok(response)
     Error(_) -> Error(Backend("hackney"))
+  }
+}
+
+type HackneyResponse =
+  Result(#(Int, List(#(String, String)), BitArray), String)
+
+@external(erlang, "sentinel_http_ffi", "request")
+fn ffi_request(
+  method: String,
+  url: String,
+  headers: List(#(String, String)),
+  body: String,
+  proxy_url: String,
+) -> HackneyResponse
+
+/// Send through an optional egress route. An empty route means direct;
+/// otherwise hackney receives its documented `proxy` option. This wrapper is
+/// used instead of `gleam_hackney` because that package does not expose
+/// hackney's proxy options.
+pub fn send_request_via(
+  request: Request(String),
+  proxy_url: Option(String),
+) -> Result(Response(String), SendError) {
+  let proxy = option.unwrap(proxy_url, "")
+  case
+    ffi_request(
+      http.method_to_string(request.method),
+      raw.url(request),
+      request.headers,
+      request.body,
+      proxy,
+    )
+  {
+    Ok(#(status, headers, body_bits)) ->
+      case bit_array.to_string(body_bits) {
+        Ok(body) -> Ok(response.Response(status:, headers:, body:))
+        Error(_) -> Error(Backend("response was not valid UTF-8"))
+      }
+    Error(reason) -> Error(Backend(reason))
   }
 }
