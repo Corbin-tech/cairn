@@ -5,6 +5,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import gleam/uri
 import sqlight
 
@@ -56,17 +57,21 @@ pub fn decoder() -> decode.Decoder(EgressProfile) {
   use id <- decode.field(0, decode.int)
   use project_id <- decode.field(1, decode.int)
   use name <- decode.field(2, decode.string)
-  use kind_s <- decode.field(3, decode.string)
+  use kind <- decode.field(
+    3,
+    decode.then(decode.string, fn(value) {
+      case kind_from_string(value) {
+        Ok(kind) -> decode.success(kind)
+        Error(_) -> decode.failure(Direct, "supported egress kind")
+      }
+    }),
+  )
   use host <- decode.field(4, decode.string)
   use port <- decode.field(5, decode.optional(decode.int))
   use username <- decode.field(6, decode.string)
   use password <- decode.field(7, decode.string)
   use enabled <- decode.field(8, sqlight.decode_bool())
   use created_at <- decode.field(9, decode.string)
-  let kind = case kind_from_string(kind_s) {
-    Ok(kind) -> kind
-    Error(_) -> Direct
-  }
   decode.success(EgressProfile(
     id:,
     project_id:,
@@ -85,11 +90,42 @@ pub fn decoder() -> decode.Decoder(EgressProfile) {
 /// managed outside hackney and therefore have no URL here.
 pub fn proxy_url(profile: EgressProfile) -> Option(String) {
   case profile.kind, profile.host, profile.port {
-    HttpProxy, host, Some(port) if host != "" ->
-      Some(proxy_url_with_scheme("http", profile, host, port))
-    Socks5, host, Some(port) if host != "" ->
-      Some(proxy_url_with_scheme("socks5", profile, host, port))
+    HttpProxy, host, Some(port) ->
+      case valid_address(host, Some(port)) {
+        True -> Some(proxy_url_with_scheme("http", profile, host, port))
+        False -> None
+      }
+    Socks5, host, Some(port) ->
+      case valid_address(host, Some(port)) {
+        True -> Some(proxy_url_with_scheme("socks5", profile, host, port))
+        False -> None
+      }
     _, _, _ -> None
+  }
+}
+
+pub fn valid_address(host: String, port: Option(Int)) -> Bool {
+  let unbracketed = case
+    string.starts_with(host, "[") && string.ends_with(host, "]")
+  {
+    True -> host |> string.drop_start(1) |> string.drop_end(1)
+    False -> host
+  }
+  case port {
+    Some(port) if port > 0 && port <= 65_535 ->
+      case uri.parse("http://" <> host <> ":" <> int.to_string(port)) {
+        Ok(parsed) ->
+          { parsed.host == Some(host) || parsed.host == Some(unbracketed) }
+          && parsed.port == Some(port)
+          && parsed.userinfo == None
+          && parsed.path == ""
+          && parsed.query == None
+          && parsed.fragment == None
+          && host != ""
+          && string.trim(host) == host
+        Error(_) -> False
+      }
+    _ -> False
   }
 }
 

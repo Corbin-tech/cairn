@@ -33,11 +33,13 @@ fn ffi_request(
   url: String,
   headers: List(#(String, String)),
   body: String,
-  proxy_url: String,
 ) -> HackneyResponse
 
 @external(erlang, "sentinel_mitm_ffi", "request_complete")
 fn request_complete_bits(buffer: BitArray) -> Bool
+
+@external(erlang, "sentinel_mitm_ffi", "port_available")
+fn ffi_port_available(port: Int) -> Bool
 
 pub type Message {
   Start(
@@ -159,22 +161,52 @@ fn start_listener(
   project_id: Int,
   port: Int,
   machine_token: String,
-) -> Result(Pid, actor.StartError) {
-  glisten.new(fn(_conn) { #(<<>>, None) }, fn(buffer, message, conn) {
-    case message {
-      Packet(packet) ->
-        handle_packet(
-          db,
-          project_id,
-          machine_token,
-          bit_array.concat([buffer, packet]),
-          conn,
-        )
-      _ -> glisten.continue(buffer)
+) -> Result(Pid, Nil) {
+  case ffi_port_available(port) {
+    False -> Error(Nil)
+    True -> start_listener_isolated(db, project_id, port, machine_token)
+  }
+}
+
+fn start_listener_isolated(
+  db: sqlight.Connection,
+  project_id: Int,
+  port: Int,
+  machine_token: String,
+) -> Result(Pid, Nil) {
+  let started = process.new_subject()
+  let owner =
+    process.spawn_unlinked(fn() {
+      let result =
+        glisten.new(fn(_conn) { #(<<>>, None) }, fn(buffer, message, conn) {
+          case message {
+            Packet(packet) ->
+              handle_packet(
+                db,
+                project_id,
+                machine_token,
+                bit_array.concat([buffer, packet]),
+                conn,
+              )
+            _ -> glisten.continue(buffer)
+          }
+        })
+        |> glisten.start(port)
+      case result {
+        Ok(_) -> {
+          process.send(started, True)
+          process.sleep_forever()
+        }
+        Error(_) -> process.send(started, False)
+      }
+    })
+  case process.receive(started, 12_000) {
+    Ok(True) -> Ok(owner)
+    _ -> {
+      process.kill(owner)
+      Error(Nil)
     }
-  })
-  |> glisten.start(port)
-  |> result.map(fn(started) { started.pid })
+  }
 }
 
 fn handle_packet(
@@ -225,7 +257,6 @@ fn forward_request(
                       raw.url(request),
                       request.headers,
                       request.body,
-                      "",
                     )
                   {
                     Error(_) -> close_with(conn, 502, "upstream request failed")
@@ -291,9 +322,17 @@ fn proxy_authorised(
   }
 }
 
-fn proxy_bearer(wire: String) -> Result(String, Nil) {
-  wire
-  |> string.replace("\r\n", "\n")
+/// The credential in `Proxy-Authorization`, read from the header block only
+/// (never the body). `Bearer <token>` is for scripts; `Basic` is what
+/// browsers send to a proxy, so the token is accepted as the password with
+/// any username.
+pub fn proxy_bearer(wire: String) -> Result(String, Nil) {
+  let normalised = string.replace(wire, "\r\n", "\n")
+  let head = case string.split_once(normalised, "\n\n") {
+    Ok(#(head, _)) -> head
+    Error(_) -> normalised
+  }
+  head
   |> string.split("\n")
   |> list.find_map(fn(line) {
     case string.split_once(line, ":") {
@@ -303,9 +342,10 @@ fn proxy_bearer(wire: String) -> Result(String, Nil) {
           False -> Error(Nil)
           True ->
             case string.split_once(string.trim(value), " ") {
-              Ok(#(scheme, token)) ->
+              Ok(#(scheme, credential)) ->
                 case string.lowercase(scheme) {
-                  "bearer" -> Ok(string.trim(token))
+                  "bearer" -> Ok(string.trim(credential))
+                  "basic" -> basic_password(string.trim(credential))
                   _ -> Error(Nil)
                 }
               Error(_) -> Error(Nil)
@@ -313,6 +353,16 @@ fn proxy_bearer(wire: String) -> Result(String, Nil) {
         }
     }
   })
+}
+
+fn basic_password(encoded: String) -> Result(String, Nil) {
+  use bits <- result.try(bit_array.base64_decode(encoded))
+  use decoded <- result.try(bit_array.to_string(bits))
+  use #(_, password) <- result.try(string.split_once(decoded, ":"))
+  case password {
+    "" -> Error(Nil)
+    _ -> Ok(password)
+  }
 }
 
 fn normalize_proxy_request(text: String) -> Result(String, String) {
@@ -490,7 +540,13 @@ fn close_proxy_auth_required(
   let response =
     render_closing_response(
       407,
-      [#("proxy-authenticate", "Bearer realm=\"sentinel-mitm\"")],
+      [
+        #(
+          "proxy-authenticate",
+          "Basic realm=\"sentinel-mitm (any username; token as password)\"",
+        ),
+        #("proxy-authenticate", "Bearer realm=\"sentinel-mitm\""),
+      ],
       body,
     )
   let _ = glisten.send(conn, bytes_tree.from_string(response))
@@ -513,7 +569,7 @@ pub fn start_proxy(
   project_id: Int,
   port: Int,
 ) -> Result(Nil, StartError) {
-  process.call(manager, 5000, Start(_, project_id, port))
+  process.call(manager, 15_000, Start(_, project_id, port))
 }
 
 pub fn status(manager: Subject(Message)) -> Status {

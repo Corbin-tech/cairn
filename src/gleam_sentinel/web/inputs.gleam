@@ -2,7 +2,7 @@
 //// accepts; handlers translate decode failures into 400s.
 
 import gleam/dynamic/decode
-import gleam/option.{type Option}
+import gleam/option.{type Option, None}
 
 pub type CredentialsInput {
   CredentialsInput(username: String, password: String)
@@ -53,6 +53,9 @@ pub type RunCommandInput {
     session_id: Option(Int),
     command: String,
     reason: String,
+    /// Requested wall-clock limit in seconds; clamped to the configured
+    /// ceiling before it is recorded.
+    timeout_s: Option(Int),
   )
 }
 
@@ -102,7 +105,7 @@ pub type MitmStartInput {
 pub type ModelSettingsInput {
   ModelSettingsInput(
     provider: String,
-    endpoint: String,
+    endpoint: Option(String),
     model: String,
     api_key: String,
   )
@@ -276,7 +279,18 @@ pub fn run_command_input_decoder() -> decode.Decoder(RunCommandInput) {
   )
   use command <- decode.field("command", decode.string)
   use reason <- decode.optional_field("reason", "", decode.string)
-  decode.success(RunCommandInput(project_id:, session_id:, command:, reason:))
+  use timeout_s <- decode.optional_field(
+    "timeout_s",
+    option.None,
+    decode.optional(decode.int),
+  )
+  decode.success(RunCommandInput(
+    project_id:,
+    session_id:,
+    command:,
+    reason:,
+    timeout_s:,
+  ))
 }
 
 pub fn egress_input_decoder() -> decode.Decoder(EgressInput) {
@@ -340,7 +354,11 @@ pub fn device_input_decoder() -> decode.Decoder(DeviceInput) {
 
 pub fn model_settings_input_decoder() -> decode.Decoder(ModelSettingsInput) {
   use provider <- decode.field("provider", decode.string)
-  use endpoint <- decode.optional_field("endpoint", "", decode.string)
+  use endpoint <- decode.optional_field(
+    "endpoint",
+    None,
+    decode.map(decode.string, option.Some),
+  )
   use model <- decode.field("model", decode.string)
   use api_key <- decode.optional_field("api_key", "", decode.string)
   decode.success(ModelSettingsInput(provider:, endpoint:, model:, api_key:))

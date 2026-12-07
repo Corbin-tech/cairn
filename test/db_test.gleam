@@ -7,7 +7,10 @@ import gleam_sentinel/db
 import gleam_sentinel/model/approval
 import gleam_sentinel/model/project
 import gleam_sentinel/store/approvals
+import gleam_sentinel/store/assets
+import gleam_sentinel/store/pocs
 import gleam_sentinel/store/projects
+import gleam_sentinel/store/sql
 import gleeunit/should
 import sqlight
 
@@ -82,4 +85,37 @@ pub fn approval_decision_writes_audit_test() {
       )
     [] -> should.fail()
   }
+}
+
+pub fn legacy_upgrade_preserves_tags_and_archives_duplicate_pocs_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) =
+    sqlight.exec(
+      "create table schema_migrations (version integer primary key)",
+      on: connection,
+    )
+  let assert [#(1, v1), ..] = db.migrations
+  let assert Ok(Nil) = sqlight.exec(v1, on: connection)
+  let assert Ok(Nil) =
+    sqlight.exec(
+      "insert into schema_migrations values (1);
+     insert into projects (id, name) values (1, 'Legacy');
+     insert into assets (project_id, kind, value, tags)
+       values (1, 'domain', 'example.invalid', 'name\"quoted,back\\slash');
+     insert into pocs (template_id, name, path)
+       values ('duplicate', 'older', 'a.yaml'), ('duplicate', 'newer', 'b.yaml');",
+      on: connection,
+    )
+  let assert Ok(Nil) = db.migrate(connection)
+  let assert Ok([asset]) = assets.list_by_project(connection, 1)
+  asset.tags |> should.equal(["name\"quoted", "back\\slash"])
+  let assert Ok([template]) = pocs.search(connection, "duplicate")
+  template.name |> should.equal("newer")
+  sqlight.query(
+    "select count(*) from poc_duplicates_archive",
+    on: connection,
+    with: [],
+    expecting: sql.int_decoder(),
+  )
+  |> should.equal(Ok([1]))
 }

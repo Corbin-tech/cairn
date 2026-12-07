@@ -1,17 +1,23 @@
 //// Integration coverage for the phase 2-8 reconstruction: auth, workspace
 //// execution, approval-bound tools, POC uniqueness, and model settings.
 
+import gleam/int
+import gleam/list
 import gleam/option.{None, Some}
 import gleam/string
 import gleam_sentinel/config.{type Config}
 import gleam_sentinel/db
 import gleam_sentinel/model/approval
 import gleam_sentinel/model/finding
+import gleam_sentinel/model/task
+import gleam_sentinel/osint/watcher
 import gleam_sentinel/runtime
 import gleam_sentinel/store/approvals
+import gleam_sentinel/store/campaigns
 import gleam_sentinel/store/model_settings
 import gleam_sentinel/store/pocs
 import gleam_sentinel/store/projects
+import gleam_sentinel/store/tasks
 import gleam_sentinel/store/tool_runs
 import gleam_sentinel/store/users
 import gleam_sentinel/web/tools
@@ -58,6 +64,7 @@ pub fn approved_tool_run_completes_once_test() {
       project.id,
       "printf approved",
       "test",
+      30,
       approval.Manual,
     )
   run.status |> should.equal("pending")
@@ -75,7 +82,7 @@ pub fn approved_tool_run_completes_once_test() {
     _ -> panic as "expected one execution"
   }
 
-  // Completion is guarded by status=pending; a repeated execution pass is empty.
+  // Claiming requires status=pending; a repeated execution pass is empty.
   tools.execute_approved(connection, config, approval_row.id)
   |> should.equal([])
 }
@@ -90,6 +97,7 @@ pub fn failing_command_is_terminal_failure_test() {
       project.id,
       "printf nope; exit 7",
       "test failure handling",
+      30,
       approval.Manual,
     )
   let assert Ok(_) =
@@ -116,11 +124,11 @@ pub fn denied_tool_run_becomes_terminal_denied_test() {
       project.id,
       "printf must-not-run",
       "test denial",
+      30,
       approval.Manual,
     )
   let assert Ok(_) =
     approvals.decide(connection, approval_row.id, approval.Deny)
-  let assert Ok(Nil) = tool_runs.deny_for_approval(connection, approval_row.id)
   tools.execute_approved(connection, test_config(), approval_row.id)
   |> should.equal([])
   let assert Ok(Some(stored)) = tool_runs.get(connection, run.id)
@@ -188,5 +196,81 @@ fn test_config() -> Config {
     db_path: ":memory:",
     osint_poll_ms: 60_000,
     default_approval_mode: approval.Manual,
+    command_timeout_ms: 300_000,
   )
+}
+
+pub fn model_key_is_bound_to_endpoint_origin_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let save = fn(endpoint, key) {
+    model_settings.upsert(connection, "openai", endpoint, "test", key)
+  }
+  let assert Ok(Nil) = save("", "test-key")
+  let assert Ok(Nil) = save("https://api.openai.com:443/other", "")
+  let assert Ok(Some(same_origin)) = model_settings.active(connection)
+  same_origin.api_key |> should.equal("test-key")
+  let assert Error(_) = save("http://example.invalid/v1", "test-key")
+  let assert Ok(Nil) = save("https://example.invalid/v1", "")
+  model_settings.active(connection) |> should.equal(Ok(None))
+  let assert Ok(Nil) = save("", "")
+  model_settings.active(connection) |> should.equal(Ok(None))
+}
+
+pub fn provider_usage_is_reserved_before_request_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  int.range(0, 10, Nil, fn(_, _) {
+    model_settings.reserve_request(connection) |> should.equal(Ok(True))
+  })
+  model_settings.reserve_request(connection) |> should.equal(Ok(False))
+}
+
+pub fn chat_keeps_newest_messages_in_chronological_order_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let assert Ok(session) = tasks.create_session(connection, None, "long chat")
+  int.range(0, 501, Nil, fn(_, n) {
+    let assert Ok(_) =
+      tasks.add_message(connection, session, "user", int.to_string(n))
+    Nil
+  })
+  let assert Ok(rows) = tasks.list_messages(connection, session)
+  list.length(rows) |> should.equal(500)
+  let assert Ok(first) = list.first(rows)
+  first.content |> should.equal("1")
+  let assert Ok(last) = list.last(rows)
+  last.content |> should.equal("500")
+  let assert Ok(context) =
+    tasks.recent_messages_through(connection, session, last.id - 1)
+  let assert Ok(latest) = list.last(context)
+  latest.content |> should.equal("499")
+}
+
+pub fn campaign_launch_is_single_use_and_tracks_task_status_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let assert Ok(project) = projects.create(connection, "Campaign project", "")
+  let assert Ok(campaign) =
+    campaigns.create_campaign(connection, project.id, "Campaign", "")
+  let assert Ok(_) =
+    campaigns.add_target(connection, campaign.id, None, "example.invalid")
+  let assert Ok([queued]) = campaigns.launch(connection, campaign.id)
+  campaigns.launch(connection, campaign.id)
+  |> should.equal(Error(campaigns.NotLaunchable))
+  let assert Ok([_]) = tasks.list_tasks(connection)
+  let assert Ok(_) = tasks.claim_task(connection, queued.id)
+  let assert Error(_) = tasks.claim_task(connection, queued.id)
+  let assert Ok(Nil) =
+    tasks.set_task_result(connection, queued.id, task.Completed, "done")
+  let assert Ok([updated]) = campaigns.list_campaigns(connection, project.id)
+  updated.status |> should.equal("completed")
+  let assert Ok([target]) = campaigns.list_targets(connection, campaign.id)
+  target.status |> should.equal("completed")
+}
+
+pub fn watcher_respects_repository_interval_and_minimum_test() {
+  watcher.due(119_999, 0, 120) |> should.be_false
+  watcher.due(120_000, 0, 120) |> should.be_true
+  watcher.due(59_999, 0, 1) |> should.be_false
 }

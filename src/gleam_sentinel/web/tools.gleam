@@ -43,23 +43,42 @@ pub type ExecutionSummary {
   )
 }
 
+/// Timeout for a command request that does not name one.
+pub const default_command_timeout_s = 60
+
+/// The timeout a request asked for, kept between one second and the
+/// configured ceiling.
+pub fn command_timeout_s(requested: Int, ceiling_ms: Int) -> Int {
+  int.clamp(requested, 1, int.max(1, ceiling_ms / 1000))
+}
+
 /// Raise an approval and bind a command execution to it. The approval mode
-/// is resolved by the caller from server-side session/default policy.
+/// is resolved by the caller from server-side session/default policy. The
+/// timeout is part of what the approver sees and approves.
 pub fn request_run_command(
   connection: sqlight.Connection,
   project_id: Int,
   command: String,
   reason: String,
+  timeout_s: Int,
   mode: approval.Mode,
 ) -> Result(#(approval.Approval, tool_runs.ToolRun), sqlight.Error) {
-  use approval_row <- result.try(approvals.create(
+  let shown_reason =
+    string.trim(reason <> " [timeout " <> int.to_string(timeout_s) <> "s]")
+  use approval_row <- result.try(approvals.create_preparing(
     connection,
     Some(project_id),
     command,
-    reason,
+    shown_reason,
     mode,
   ))
-  let input = json.to_string(json.object([#("command", json.string(command))]))
+  let input =
+    json.to_string(
+      json.object([
+        #("command", json.string(command)),
+        #("timeout_s", json.int(timeout_s)),
+      ]),
+    )
   use run <- result.try(tool_runs.create(
     connection,
     approval_row.id,
@@ -67,7 +86,8 @@ pub fn request_run_command(
     "run_command",
     input,
   ))
-  Ok(#(approval_row, run))
+  use ready <- result.try(approvals.mark_ready(connection, approval_row.id))
+  Ok(#(ready, run))
 }
 
 /// Raise an approval-bound nuclei template execution. The template path is
@@ -117,11 +137,8 @@ pub fn request_nuclei_run(
     "run_nuclei",
     input,
   ))
-  use Nil <- result.try(approvals.mark_ready(connection, approval_row.id))
-  case approvals.get(connection, approval_row.id) {
-    Ok(Some(ready)) -> Ok(#(ready, run))
-    _ -> Error(sql.unexpected("prepared approval could not be read back"))
-  }
+  use ready <- result.try(approvals.mark_ready(connection, approval_row.id))
+  Ok(#(ready, run))
 }
 
 /// Execute all pending rows attached to an approved approval. Rows are
@@ -131,14 +148,9 @@ pub fn execute_approved(
   config: Config,
   approval_id: Int,
 ) -> List(ExecutionSummary) {
-  case
-    approvals.get(connection, approval_id),
-    tool_runs.pending_for_approval(connection, approval_id)
-  {
-    Ok(Some(approval_row)), Ok(pending)
-      if approval_row.status == approval.Approved
-    ->
-      list.map(pending, fn(run) {
+  case tool_runs.claim_for_approval(connection, approval_id) {
+    Ok(claimed) ->
+      list.map(claimed, fn(run) {
         case execute_run(connection, config, run) {
           Ok(output) -> {
             let _ = tool_runs.complete(connection, run.id, "completed", output)
@@ -151,7 +163,7 @@ pub fn execute_approved(
           }
         }
       })
-    _, _ -> []
+    Error(_) -> []
   }
 }
 
@@ -175,12 +187,19 @@ fn execute_command_run(
     Some(id) -> Ok(id)
     None -> Error(MissingProject)
   })
-  use command <- result.try(decode_command(run.input_json))
-  case runtime.run_command_in(config.data_dir, project_id, command, 10_000) {
+  use #(command, timeout_s) <- result.try(decode_command(run.input_json))
+  // The approved timeout, re-clamped in case the ceiling was lowered since.
+  let timeout_ms =
+    command_timeout_s(timeout_s, config.command_timeout_ms) * 1000
+  case
+    runtime.run_command_in(config.data_dir, project_id, command, timeout_ms)
+  {
     Ok(result) -> {
       let text =
         "workspace: "
         <> result.workspace
+        <> "\nsandbox: "
+        <> result.sandbox
         <> "\nexit: "
         <> int.to_string(result.exit_code)
         <> "\n"
@@ -225,7 +244,10 @@ fn execute_nuclei_run(
     <> " -u "
     <> runtime.shell_quote(input.target)
     <> " -jsonl -silent"
-  case runtime.run_command_in(config.data_dir, project_id, command, 60_000) {
+  let timeout_ms = int.min(config.command_timeout_ms, 600_000)
+  case
+    runtime.run_command_in(config.data_dir, project_id, command, timeout_ms)
+  {
     Error(error) -> Error(ExecutionFailed(runtime.describe_error(error)))
     Ok(result) -> {
       let findings_created =
@@ -233,6 +255,8 @@ fn execute_nuclei_run(
       let text =
         "workspace: "
         <> result.workspace
+        <> "\nsandbox: "
+        <> result.sandbox
         <> "\nexit: "
         <> int.to_string(result.exit_code)
         <> "\nfindings_created: "
@@ -350,16 +374,19 @@ fn nuclei_info_decoder() -> decode.Decoder(#(String, String)) {
   decode.success(#(name, severity))
 }
 
-fn decode_command(input_json: String) -> Result(String, ToolError) {
+fn decode_command(input_json: String) -> Result(#(String, Int), ToolError) {
   case json.parse(from: input_json, using: command_decoder()) {
-    Ok(command) -> Ok(command)
+    Ok(parsed) -> Ok(parsed)
     Error(_) -> Error(BadInput)
   }
 }
 
-fn command_decoder() -> decode.Decoder(String) {
+/// Runs requested before timeouts were recorded ran with a 10s limit;
+/// they keep it.
+fn command_decoder() -> decode.Decoder(#(String, Int)) {
   use command <- decode.field("command", decode.string)
-  decode.success(command)
+  use timeout_s <- decode.optional_field("timeout_s", 10, decode.int)
+  decode.success(#(command, timeout_s))
 }
 
 fn approved_template_bits(input: NucleiInput) -> Result(BitArray, ToolError) {

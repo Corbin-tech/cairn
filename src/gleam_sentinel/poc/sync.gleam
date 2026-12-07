@@ -5,6 +5,7 @@
 //// common scalar forms (`id`, `name`, `severity`, `tags`) without claiming to
 //// be a complete YAML implementation.
 
+import envoy
 import gleam/int
 import gleam/list
 import gleam/option.{Some}
@@ -20,7 +21,13 @@ pub type SyncError {
   FeedDisabled
   CheckoutFailed
   ReadFailed
+  /// A local feed named a folder too broad to walk (`/`, a top-level
+  /// folder, or the home directory itself).
+  DirectoryTooBroad
 }
+
+/// Most template files indexed from one feed in one sync.
+pub const max_templates = 20_000
 
 pub type SyncSummary {
   SyncSummary(feed_id: Int, indexed: Int, source: String)
@@ -48,6 +55,7 @@ pub fn sync_feed(
             |> list.filter(fn(path) {
               string.ends_with(path, ".yaml") || string.ends_with(path, ".yml")
             })
+            |> list.take(max_templates)
           let indexed =
             list.fold(templates, 0, fn(count, path) {
               case index_template(connection, path, feed_id) {
@@ -74,9 +82,13 @@ fn checkout(
     || string.starts_with(url, "git@")
   {
     False ->
-      case simplifile.is_directory(url) {
-        Ok(True) -> Ok(url)
-        _ -> Error(CheckoutFailed)
+      case local_feed_allowed(url) {
+        False -> Error(DirectoryTooBroad)
+        True ->
+          case simplifile.is_directory(url) {
+            Ok(True) -> Ok(url)
+            _ -> Error(CheckoutFailed)
+          }
       }
     True -> {
       let absolute_data_dir = case string.starts_with(data_dir, "/") {
@@ -99,11 +111,38 @@ fn checkout(
           <> " "
           <> runtime.shell_quote(checkout)
       }
-      case runtime.run_command_in(data_dir, 0, command, 30_000) {
+      // Sentinel's own fixed git command (the URL is shell-quoted), run
+      // outside the sandbox because it must write under data/poc-feeds.
+      case runtime.run_fixed(command, root, 30_000) {
         Ok(result) if result.exit_code == 0 -> Ok(checkout)
         _ -> Error(CheckoutFailed)
       }
     }
+  }
+}
+
+/// A local feed must name a templates folder, not a place whose recursive
+/// walk would cover the machine: never `/`, a top-level folder such as
+/// `/home`, the home directory itself, or `.`/`..`.
+pub fn local_feed_allowed(path: String) -> Bool {
+  let trimmed = trim_trailing_slashes(string.trim(path))
+  let home = trim_trailing_slashes(result.unwrap(envoy.get("HOME"), ""))
+  let segments =
+    string.split(trimmed, "/") |> list.filter(fn(part) { part != "" })
+  let too_broad = case trimmed {
+    "" | "." | ".." | "~" | "/" -> True
+    _ ->
+      { home != "" && trimmed == home }
+      || { string.starts_with(trimmed, "/") && list.length(segments) < 2 }
+      || list.contains(segments, "..")
+  }
+  !too_broad
+}
+
+fn trim_trailing_slashes(path: String) -> String {
+  case path != "/" && string.ends_with(path, "/") {
+    True -> trim_trailing_slashes(string.drop_end(path, 1))
+    False -> path
   }
 }
 

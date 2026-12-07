@@ -76,35 +76,19 @@ pub fn add_repo(
 ) -> Result(Repo, sqlight.Error) {
   case
     sqlight.query(
-      "insert into osint_repos (repo, branch, interval_sec) values (?, ?, ?)",
+      "insert into osint_repos (repo, branch, interval_sec) values (?, ?, ?)
+       returning id, provider, repo, branch, interval_sec, enabled, last_seen_sha, created_at",
       on: connection,
       with: [
         sqlight.text(repo),
         sqlight.text(branch),
         sqlight.int(interval_sec),
       ],
-      expecting: nil_decoder(),
+      expecting: repo_decoder(),
     )
   {
-    Ok(_) ->
-      case
-        sqlight.query(
-          "select last_insert_rowid()",
-          on: connection,
-          with: [],
-          expecting: int_decoder(),
-        )
-      {
-        Ok([id]) ->
-          case get_repo(connection, id) {
-            Ok(Some(found)) -> Ok(found)
-            Ok(None) ->
-              Error(unexpected("inserted repo could not be read back"))
-            Error(error) -> Error(error)
-          }
-        Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-        Error(error) -> Error(error)
-      }
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -118,26 +102,15 @@ pub fn record_event(
 ) -> Result(Event, sqlight.Error) {
   case
     sqlight.query(
-      "insert into osint_events (repo_id, sha, summary) values (?, ?, ?)",
+      "insert into osint_events (repo_id, sha, summary) values (?, ?, ?)
+       returning id, repo_id, sha, summary, verdict, created_at",
       on: connection,
       with: [sqlight.int(repo_id), sqlight.text(sha), sqlight.text(summary)],
-      expecting: nil_decoder(),
+      expecting: event_decoder(),
     )
   {
-    Ok(_) ->
-      case
-        sqlight.query(
-          "select id, repo_id, sha, summary, verdict, created_at
-           from osint_events where id = last_insert_rowid()",
-          on: connection,
-          with: [],
-          expecting: event_decoder(),
-        )
-      {
-        Ok([event]) -> Ok(event)
-        Ok(_) -> Error(unexpected("inserted event could not be read back"))
-        Error(error) -> Error(error)
-      }
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -238,9 +211,4 @@ fn event_decoder() -> decode.Decoder(Event) {
   use verdict <- decode.field(4, decode.string)
   use created_at <- decode.field(5, decode.string)
   decode.success(Event(id:, repo_id:, sha:, summary:, verdict:, created_at:))
-}
-
-fn int_decoder() -> decode.Decoder(Int) {
-  use id <- decode.field(0, decode.int)
-  decode.success(id)
 }

@@ -2,7 +2,7 @@
 
 import gleam/option.{type Option}
 import gleam_sentinel/model/flow
-import gleam_sentinel/store/sql.{nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{unexpected}
 import sqlight
 
 pub fn record(
@@ -19,7 +19,8 @@ pub fn record(
     sqlight.query(
       "insert into flows (project_id, source, method, url, status_code,
                           request_raw, response_raw)
-       values (?, ?, ?, ?, ?, ?, ?)",
+       values (?, ?, ?, ?, ?, ?, ?)
+       returning id, project_id, source, method, url, status_code, request_raw, response_raw, created_at",
       on: connection,
       with: [
         sqlight.nullable(sqlight.int, project_id),
@@ -30,10 +31,11 @@ pub fn record(
         sqlight.text(request_raw),
         sqlight.nullable(sqlight.text, response_raw),
       ],
-      expecting: nil_decoder(),
+      expecting: flow.decoder(),
     )
   {
-    Ok(_) -> fetch_last(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -64,23 +66,4 @@ pub fn list(
     with: [sqlight.int(limit)],
     expecting: flow.decoder(),
   )
-}
-
-fn fetch_last(
-  connection: sqlight.Connection,
-) -> Result(flow.Flow, sqlight.Error) {
-  case
-    sqlight.query(
-      "select id, project_id, source, method, url, status_code, request_raw,
-              response_raw, created_at
-       from flows where id = last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: flow.decoder(),
-    )
-  {
-    Ok([found]) -> Ok(found)
-    Ok(_) -> Error(unexpected("inserted flow could not be read back"))
-    Error(error) -> Error(error)
-  }
 }

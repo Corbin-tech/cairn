@@ -1,5 +1,5 @@
 //// Markdown report export: one engagement, one artefact. Findings
-//// grouped by severity, asset summary, and the recent activity tail —
+//// grouped by severity and asset summary —
 //// everything an engagement hand-off needs, straight from the store.
 
 import gleam/dynamic/decode
@@ -12,7 +12,6 @@ import gleam/string
 import gleam_sentinel/model/asset
 import gleam_sentinel/model/finding
 import gleam_sentinel/model/project
-import gleam_sentinel/store/approvals
 import gleam_sentinel/store/assets
 import gleam_sentinel/store/evidence
 import gleam_sentinel/store/findings
@@ -25,7 +24,7 @@ pub type ReportError {
 }
 
 /// Build the engagement report: header, summary, findings grouped by
-/// severity (most severe first), asset inventory, recent activity.
+/// severity (most severe first) and asset inventory.
 pub fn markdown(
   connection: sqlight.Connection,
   project_id: Int,
@@ -46,16 +45,11 @@ pub fn markdown(
         assets.list_by_project(connection, project_id)
         |> result.map_error(DataError),
       )
-      use audit_rows <- result.try(
-        approvals.audit_recent(connection, 10)
-        |> result.map_error(DataError),
-      )
       Ok(
         header(project, now)
         <> findings_summary(finding_rows)
         <> findings_sections(connection, finding_rows)
         <> assets_section(asset_rows)
-        <> activity_section(audit_rows)
         <> footer,
       )
     }
@@ -194,29 +188,6 @@ fn assets_section(rows: List(asset.Asset)) -> String {
         <> " | "
         <> row.notes
         <> " |\n"
-      })
-      <> "\n"
-  }
-}
-
-fn activity_section(rows: List(approvals.AuditEntry)) -> String {
-  case rows {
-    [] -> "## Recent activity\n\nNo recorded activity.\n\n"
-    _ ->
-      "## Recent activity\n\n"
-      <> list.fold(rows, "", fn(acc, row) {
-        acc
-        <> "- "
-        <> row.created_at
-        <> " — "
-        <> row.actor
-        <> " — "
-        <> row.action
-        <> case row.subject {
-          "" -> ""
-          subject -> " — " <> subject
-        }
-        <> "\n"
       })
       <> "\n"
   }

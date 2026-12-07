@@ -1,5 +1,5 @@
 -module(sentinel_mitm_ffi).
--export([request_complete/1]).
+-export([request_complete/1, port_available/1]).
 
 request_complete(Bin) when is_binary(Bin) ->
     case binary:match(Bin, <<"\r\n\r\n">>) of
@@ -49,4 +49,15 @@ trim_right(Bin) ->
                 true -> trim_right(binary:part(Bin, 0, Size - 1));
                 false -> Bin
             end
+    end.
+
+
+%% Preflight the common bind-conflict case outside the listener owner. The
+%% socket is closed immediately; the isolated owner still handles races.
+port_available(Port) when is_integer(Port) ->
+    case gen_tcp:listen(Port, [binary, {packet, raw}, {active, false}, {reuseaddr, false}]) of
+        {ok, Socket} ->
+            gen_tcp:close(Socket),
+            true;
+        {error, _} -> false
     end.

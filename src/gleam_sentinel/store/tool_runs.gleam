@@ -109,41 +109,24 @@ pub fn list(
   )
 }
 
-pub fn pending_for_approval(
+pub fn claim_for_approval(
   connection: sqlight.Connection,
   approval_id: Int,
 ) -> Result(List(ToolRun), sqlight.Error) {
   sqlight.query(
-    "select id, approval_id, project_id, tool, input_json, status, output,
-            created_at, completed_at
-     from tool_runs where approval_id = ? and status = 'pending'",
+    "update tool_runs set status = 'running'
+     where approval_id = ? and status = 'pending'
+       and exists (select 1 from approvals
+                   where id = tool_runs.approval_id and status = 'approved')
+     returning id, approval_id, project_id, tool, input_json, status, output,
+               created_at, completed_at",
     on: connection,
     with: [sqlight.int(approval_id)],
     expecting: decoder(),
   )
 }
 
-pub fn deny_for_approval(
-  connection: sqlight.Connection,
-  approval_id: Int,
-) -> Result(Nil, sqlight.Error) {
-  case
-    sqlight.query(
-      "update tool_runs
-       set status = 'denied', output = 'approval denied before execution', completed_at = datetime('now')
-       where approval_id = ? and status = 'pending'",
-      on: connection,
-      with: [sqlight.int(approval_id)],
-      expecting: nil_decoder(),
-    )
-  {
-    Ok(_) -> Ok(Nil)
-    Error(error) -> Error(error)
-  }
-}
-
-/// Mark a run terminal. The status transition is guarded so a duplicate
-/// decision or actor retry cannot execute/complete the same row twice.
+/// Only a claimed run may move into a terminal state.
 pub fn complete(
   connection: sqlight.Connection,
   id: Int,
@@ -154,7 +137,7 @@ pub fn complete(
     sqlight.query(
       "update tool_runs
        set status = ?, output = ?, completed_at = datetime('now')
-       where id = ? and status = 'pending'",
+       where id = ? and status = 'running'",
       on: connection,
       with: [sqlight.text(status), sqlight.text(output), sqlight.int(id)],
       expecting: nil_decoder(),

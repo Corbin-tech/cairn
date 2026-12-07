@@ -34,11 +34,18 @@ pub type ParseError {
 /// be origin-form (`/path?query`); the `Host` header is required — that is
 /// what specifies where the request is sent.
 pub fn parse_request(raw: String) -> Result(Request(String), ParseError) {
-  let normalised = string.replace(raw, "\r\n", "\n")
-  let #(head, body) = case string.split_once(normalised, "\n\n") {
+  // Normalise only the header block. Body bytes (including CRLF) are
+  // preserved exactly so an operator-supplied Content-Length still matches
+  // what is sent upstream.
+  let #(raw_head, body) = case string.split_once(raw, "\r\n\r\n") {
     Ok(#(h, b)) -> #(h, b)
-    Error(_) -> #(normalised, "")
+    Error(_) ->
+      case string.split_once(raw, "\n\n") {
+        Ok(#(h, b)) -> #(h, b)
+        Error(_) -> #(raw, "")
+      }
   }
+  let head = string.replace(raw_head, "\r\n", "\n")
   let lines = string.split(head, "\n") |> list.filter(fn(l) { l != "" })
   case lines {
     [] -> Error(EmptyInput)

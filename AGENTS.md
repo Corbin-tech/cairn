@@ -18,6 +18,8 @@ Commands: `gleam check` (types), `gleam test` (suite), `gleam run` (console on :
 - Calls to your own functions use **positional** arguments; labels only where a dependency declares them (sqlight, mist, wisp). Gleam rejects labels the callee did not declare.
 - State machines (approval decide-once, task lifecycle) live in `model/` and must stay one-way; stores enforce them, handlers map `Error(Nil)` to 409/400 in this spirit.
 - Any state change worth reviewing writes an `audit_log` row.
+- Every LLM provider call goes through `agent/llm.complete` with a source label: it enforces the call budget, records `llm_usage` (the console meter), and keeps the meter outside the cached prompt prefix. Do not call providers elsewhere.
+- Approved commands run through `runtime.run_command_in`: OS sandbox (`sandbox.gleam`, fails closed), secret-free environment, process-tree kill on timeout. Do not spawn shells another way; `runtime.run_fixed` is only for Sentinel's own fixed commands. Seatbelt applies the last matching rule and silently ignores unresolved paths: keep rules ordered and paths `realpath`-resolved, and extend `test/sandbox_test.gleam` with any new escape you think of.
 - Partial capabilities must stay explicit in API/docs/UI; do not fake functionality (TLS interception, VPN tunnels, device bridges, model-native tools).
 - Do not compile-guess APIs: dependency sources are in `build/packages/<dep>/src` — read them.
 

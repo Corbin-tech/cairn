@@ -1,6 +1,5 @@
 //// Store: the per-project asset library.
 
-import gleam/dynamic/decode
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/asset
@@ -90,7 +89,8 @@ pub fn create(
   case
     sqlight.query(
       "insert into assets (project_id, kind, value, tags, notes)
-       values (?, ?, ?, ?, ?)",
+       values (?, ?, ?, ?, ?)
+       returning id, project_id, kind, value, tags, notes, created_at",
       on: connection,
       with: [
         sqlight.int(project_id),
@@ -99,10 +99,11 @@ pub fn create(
         sqlight.text(asset.encode_tags(tags)),
         sqlight.text(notes),
       ],
-      expecting: nil_decoder(),
+      expecting: asset.decoder(),
     )
   {
-    Ok(_) -> fetch_last(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -122,31 +123,4 @@ pub fn delete(
     Ok(_) -> Ok(Nil)
     Error(error) -> Error(error)
   }
-}
-
-fn fetch_last(
-  connection: sqlight.Connection,
-) -> Result(asset.Asset, sqlight.Error) {
-  case
-    sqlight.query(
-      "select last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: int_decoder(),
-    )
-  {
-    Ok([id]) ->
-      case get(connection, id) {
-        Ok(Some(found)) -> Ok(found)
-        Ok(None) -> Error(unexpected("inserted asset could not be read back"))
-        Error(error) -> Error(error)
-      }
-    Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-    Error(error) -> Error(error)
-  }
-}
-
-fn int_decoder() -> decode.Decoder(Int) {
-  use id <- decode.field(0, decode.int)
-  decode.success(id)
 }

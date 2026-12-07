@@ -3,7 +3,7 @@
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/finding
-import gleam_sentinel/store/sql.{changed, int_decoder, nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{int_decoder, unexpected}
 import sqlight
 
 pub type SetStatusError {
@@ -64,7 +64,8 @@ pub fn create(
   case
     sqlight.query(
       "insert into findings (project_id, asset_id, title, severity, cvss, evidence)
-       values (?, ?, ?, ?, ?, ?)",
+       values (?, ?, ?, ?, ?, ?)
+       returning id, project_id, asset_id, title, severity, cvss, status, evidence, created_at, updated_at",
       on: connection,
       with: [
         sqlight.int(project_id),
@@ -74,10 +75,11 @@ pub fn create(
         sqlight.nullable(sqlight.float, cvss),
         sqlight.text(evidence),
       ],
-      expecting: nil_decoder(),
+      expecting: finding.decoder(),
     )
   {
-    Ok(_) -> fetch_last(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -101,22 +103,19 @@ pub fn set_status(
           case
             sqlight.query(
               "update findings set status = ?, updated_at = datetime('now')
-               where id = ? and status = ?",
+               where id = ? and status = ? returning id",
               on: connection,
               with: [
                 sqlight.text(finding.status_to_string(next)),
                 sqlight.int(id),
                 sqlight.text(finding.status_to_string(current.status)),
               ],
-              expecting: nil_decoder(),
+              expecting: int_decoder(),
             )
           {
             Error(error) -> Error(StoreError(error))
-            Ok(_) ->
-              case changed(connection) {
-                Ok(True) -> Ok(Nil)
-                _ -> Error(FindingMissing)
-              }
+            Ok([_]) -> Ok(Nil)
+            Ok(_) -> Error(FindingMissing)
           }
       }
   }
@@ -146,26 +145,4 @@ fn count_decoder() -> decode.Decoder(#(String, Int)) {
   use severity <- decode.field(0, decode.string)
   use count <- decode.field(1, decode.int)
   decode.success(#(severity, count))
-}
-
-fn fetch_last(
-  connection: sqlight.Connection,
-) -> Result(finding.Finding, sqlight.Error) {
-  case
-    sqlight.query(
-      "select last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: int_decoder(),
-    )
-  {
-    Ok([id]) ->
-      case get(connection, id) {
-        Ok(Some(found)) -> Ok(found)
-        Ok(None) -> Error(unexpected("inserted finding could not be read back"))
-        Error(error) -> Error(error)
-      }
-    Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-    Error(error) -> Error(error)
-  }
 }

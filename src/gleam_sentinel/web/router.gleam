@@ -6,6 +6,7 @@
 //// in `store/approvals.decide`).
 
 import gleam/bit_array
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/http
@@ -18,6 +19,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam_sentinel/agent
+import gleam_sentinel/agent/llm
 import gleam_sentinel/agent/runtime
 import gleam_sentinel/config.{type Config}
 import gleam_sentinel/evidence
@@ -38,6 +40,7 @@ import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
 import gleam_sentinel/poc/sync
 import gleam_sentinel/report
+import gleam_sentinel/sandbox
 import gleam_sentinel/store/approvals
 import gleam_sentinel/store/assets
 import gleam_sentinel/store/campaigns
@@ -45,6 +48,7 @@ import gleam_sentinel/store/egress as egress_store
 import gleam_sentinel/store/evidence as evidence_store
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
+import gleam_sentinel/store/llm_usage
 import gleam_sentinel/store/model_settings
 import gleam_sentinel/store/osint
 import gleam_sentinel/store/pocs
@@ -71,6 +75,7 @@ import sqlight
 import wisp.{type Request, type Response}
 
 pub fn handle(request: Request, ctx: Context) -> Response {
+  use <- security_headers
   use <- wisp.log_request(request)
   use <- wisp.rescue_crashes
   let segments = request.path_segments(request)
@@ -135,6 +140,7 @@ pub fn handle(request: Request, ctx: Context) -> Response {
         http.Post, ["api", "tools", "run-command"] ->
           request_command_run(request, ctx)
         http.Get, ["api", "tools", "runs"] -> list_tool_runs(request, ctx)
+        http.Get, ["api", "sandbox"] -> sandbox_status()
 
         // -- POC library -----------------------------------------------
         http.Get, ["api", "pocs"] -> list_pocs(request, ctx)
@@ -183,6 +189,7 @@ pub fn handle(request: Request, ctx: Context) -> Response {
         // -- Agent + chat sessions ---------------------------------------
         http.Get, ["api", "agent", "tools"] -> agent_tools()
         http.Get, ["api", "agent", "settings"] -> agent_settings(ctx)
+        http.Get, ["api", "agent", "usage"] -> agent_usage(ctx)
         http.Put, ["api", "agent", "settings"] ->
           save_agent_settings(request, ctx)
         http.Post, ["api", "sessions"] -> create_chat_session(request, ctx)
@@ -313,6 +320,7 @@ fn api_help() -> Response {
                 "POST /api/approvals/:id/decision",
                 "POST /api/tools/run-command",
                 "GET /api/tools/runs",
+                "GET /api/sandbox",
                 "GET /api/audit",
                 "GET/POST /api/tasks",
               ],
@@ -340,6 +348,7 @@ fn api_help() -> Response {
             json.array(
               [
                 "GET/PUT /api/agent/settings",
+                "GET /api/agent/usage",
                 "GET /api/agent/tools",
                 "POST /api/sessions",
                 "POST /api/sessions/:id/messages",
@@ -393,10 +402,6 @@ fn auth_status(ctx: Context) -> Response {
         json.object([
           #("users", json.int(count)),
           #("bootstrap_required", json.bool(count == 0)),
-          #(
-            "machine_token_file",
-            json.string(auth.token_file_path(ctx.config.data_dir)),
-          ),
         ]),
       )
     Error(_) -> wisp.internal_server_error()
@@ -414,37 +419,33 @@ fn auth_bootstrap(request: Request, ctx: Context) -> Response {
               "{\"ok\":false,\"error\":\"bootstrap requires the machine bearer token\"}",
             )
           True ->
-            case users.count(ctx.db) {
-              Ok(0) ->
-                case users.create(ctx.db, input.username, input.password) {
-                  Ok(created) -> {
-                    let _ = users.prune_expired(ctx.db)
-                    case users.create_session(ctx.db, created.id) {
-                      Ok(token) -> {
-                        let _ =
-                          approvals.audit_record(
-                            ctx.db,
-                            created.username,
-                            "auth.bootstrap",
-                            created.username,
-                            "first console user",
-                          )
-                        json_created(auth_session_json(created, token))
-                      }
-                      Error(_) -> wisp.internal_server_error()
-                    }
+            case users.create_first(ctx.db, input.username, input.password) {
+              Ok(Some(created)) -> {
+                let _ = users.prune_expired(ctx.db)
+                case users.create_session(ctx.db, created.id) {
+                  Ok(token) -> {
+                    let _ =
+                      approvals.audit_record(
+                        ctx.db,
+                        created.username,
+                        "auth.bootstrap",
+                        created.username,
+                        "first console user",
+                      )
+                    json_created(auth_session_json(created, token))
                   }
-                  Error(_) ->
-                    bad_request(
-                      "username must be 2-80 chars; password at least 12 chars",
-                    )
+                  Error(_) -> wisp.internal_server_error()
                 }
-              Ok(_) ->
+              }
+              Ok(None) ->
                 wisp.response(409)
                 |> wisp.json_body(
                   "{\"ok\":false,\"error\":\"bootstrap already completed\"}",
                 )
-              Error(_) -> wisp.internal_server_error()
+              Error(_) ->
+                bad_request(
+                  "username must be 2-80 chars; password at least 12 chars",
+                )
             }
         }
       Error(_) -> bad_request("expected {username, password}")
@@ -456,24 +457,47 @@ fn auth_login(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, credentials_input_decoder()) {
       Ok(input) ->
-        case users.verify_password(ctx.db, input.username, input.password) {
+        case users.login_locked(ctx.db, input.username) {
           Error(_) -> wisp.internal_server_error()
-          Ok(None) ->
-            wisp.response(401)
+          Ok(True) ->
+            wisp.response(429)
             |> wisp.json_body(
-              "{\"ok\":false,\"error\":\"invalid username or password\"}",
+              "{\"ok\":false,\"error\":\"too many failed sign-ins; wait 15 minutes or use the machine token\"}",
             )
-          Ok(Some(found)) -> {
-            let _ = users.prune_expired(ctx.db)
-            case users.create_session(ctx.db, found.id) {
-              Ok(token) -> json_ok(auth_session_json(found, token))
-              Error(_) -> wisp.internal_server_error()
-            }
-          }
+          Ok(False) -> login_checked(input, ctx)
         }
       Error(_) -> bad_request("expected {username, password}")
     }
   })
+}
+
+fn login_checked(input: inputs.CredentialsInput, ctx: Context) -> Response {
+  case users.verify_password(ctx.db, input.username, input.password) {
+    Error(_) -> wisp.internal_server_error()
+    Ok(None) -> {
+      let _ = users.record_login_failure(ctx.db, input.username)
+      let _ =
+        approvals.audit_record(
+          ctx.db,
+          "anonymous",
+          "auth.login_failed",
+          input.username,
+          "",
+        )
+      wisp.response(401)
+      |> wisp.json_body(
+        "{\"ok\":false,\"error\":\"invalid username or password\"}",
+      )
+    }
+    Ok(Some(found)) -> {
+      let _ = users.clear_login_failures(ctx.db, input.username)
+      let _ = users.prune_expired(ctx.db)
+      case users.create_session(ctx.db, found.id) {
+        Ok(token) -> json_ok(auth_session_json(found, token))
+        Error(_) -> wisp.internal_server_error()
+      }
+    }
+  }
 }
 
 fn auth_session_json(account: user.User, token: String) -> json.Json {
@@ -600,19 +624,40 @@ fn set_project_status(id: String, request: Request, ctx: Context) -> Response {
 fn delete_project(id: String, ctx: Context) -> Response {
   case int.parse(id) {
     Ok(id) ->
-      case projects.delete(ctx.db, id) {
-        Ok(Nil) -> {
-          let _ =
-            approvals.audit_record(
-              ctx.db,
-              "operator",
-              "project.delete",
-              int.to_string(id),
-              "",
-            )
-          ok_true()
-        }
+      case projects.get(ctx.db, id) {
+        Ok(None) -> wisp.not_found()
         Error(_) -> wisp.internal_server_error()
+        Ok(Some(_)) -> {
+          // Evidence files live outside SQLite, so the cascade cannot
+          // reach them; remove them best-effort once the rows are gone.
+          let finding_rows = findings.list_by_project(ctx.db, id)
+          case projects.delete(ctx.db, id) {
+            Ok(Nil) -> {
+              case finding_rows {
+                Ok(rows) ->
+                  list.each(rows, fn(row) {
+                    let _ =
+                      simplifile.delete(evidence.evidence_dir(
+                        ctx.config.data_dir,
+                        row.id,
+                      ))
+                    Nil
+                  })
+                Error(_) -> Nil
+              }
+              let _ =
+                approvals.audit_record(
+                  ctx.db,
+                  "operator",
+                  "project.delete",
+                  int.to_string(id),
+                  "",
+                )
+              ok_true()
+            }
+            Error(_) -> wisp.internal_server_error()
+          }
+        }
       }
     Error(_) -> bad_request("project id must be an integer")
   }
@@ -760,6 +805,14 @@ fn create_finding(request: Request, ctx: Context) -> Response {
                   )
                 json_created(finding.to_json(created))
               }
+              Error(sqlight.SqlightError(
+                _,
+                "finding asset must belong to its project",
+                _,
+              )) ->
+                bad_request(
+                  "asset_id must identify an asset in the finding's project",
+                )
               Error(_) -> wisp.internal_server_error()
             }
           Error(_) ->
@@ -900,19 +953,22 @@ fn evidence_download(
   case int.parse(id), int.parse(evidence_id) {
     Error(_), _ -> bad_request("finding id must be an integer")
     _, Error(_) -> bad_request("evidence id must be an integer")
-    Ok(_), Ok(eid) ->
+    Ok(finding_id), Ok(eid) ->
       case evidence_store.get(ctx.db, eid) {
         Error(_) -> wisp.internal_server_error()
         Ok(None) -> wisp.not_found()
-        Ok(Some(record)) -> {
+        Ok(Some(record)) if record.finding_id == finding_id -> {
           let path = evidence.stored_path(ctx.config.data_dir, record)
-          // The stored prefix is the content digest, so serving is
-          // integrity-checked by construction; content type comes from
-          // the catalog row, not the request.
           wisp.response(200)
-          |> response.set_header("content-type", record.content_type)
+          |> response.set_header("content-type", "application/octet-stream")
+          |> response.set_header(
+            "content-disposition",
+            "attachment; filename=\"" <> evidence.sanitise(record.name) <> "\"",
+          )
+          |> response.set_header("x-content-type-options", "nosniff")
           |> wisp.set_body(wisp.File(path: path, offset: 0, limit: option.None))
         }
+        Ok(Some(_)) -> wisp.not_found()
       }
   }
 }
@@ -1093,10 +1149,7 @@ fn decide_approval(id: String, request: Request, ctx: Context) -> Response {
                 let executions = case verdict {
                   approval.Approve ->
                     tools.execute_approved(ctx.db, ctx.config, updated.id)
-                  approval.Deny -> {
-                    let _ = tool_runs.deny_for_approval(ctx.db, updated.id)
-                    []
-                  }
+                  approval.Deny -> []
                 }
                 list.each(executions, fn(execution) {
                   let _ =
@@ -1105,7 +1158,7 @@ fn decide_approval(id: String, request: Request, ctx: Context) -> Response {
                       "operator",
                       "tool.exec",
                       execution.run.tool,
-                      option.unwrap(execution.output, ""),
+                      exec_audit_detail(execution),
                     )
                 })
                 json_ok(
@@ -1128,6 +1181,24 @@ fn decide_approval(id: String, request: Request, ctx: Context) -> Response {
       Error(_) -> bad_request("expected {verdict}")
     }
   })
+}
+
+/// The audit row gets a short preview; the full output stays on the tool
+/// run, which the row points to, so the append-only log does not grow by
+/// up to 256 KiB per command.
+fn exec_audit_detail(execution: tools.ExecutionSummary) -> String {
+  let output = option.unwrap(execution.output, "")
+  let preview = case string.length(output) > 400 {
+    True -> string.slice(output, 0, 400) <> "…"
+    False -> output
+  }
+  "tool run #"
+  <> int.to_string(execution.run.id)
+  <> case execution.executed {
+    True -> " completed: "
+    False -> " failed: "
+  }
+  <> preview
 }
 
 fn parse_verdict(value: String) -> Result(approval.Verdict, Nil) {
@@ -1164,12 +1235,18 @@ fn request_command_run(request: Request, ctx: Context) -> Response {
     case decode.run(body, run_command_input_decoder()) {
       Ok(input) -> {
         let mode = resolve_approval_mode(ctx, input.session_id)
+        let timeout_s =
+          tools.command_timeout_s(
+            option.unwrap(input.timeout_s, tools.default_command_timeout_s),
+            ctx.config.command_timeout_ms,
+          )
         case
           tools.request_run_command(
             ctx.db,
             input.project_id,
             input.command,
             input.reason,
+            timeout_s,
             mode,
           )
         {
@@ -1180,7 +1257,10 @@ fn request_command_run(request: Request, ctx: Context) -> Response {
                 "operator",
                 "tool.request",
                 "run_command",
-                input.command,
+                input.command
+                  <> " [timeout "
+                  <> int.to_string(timeout_s)
+                  <> "s]",
               )
             json_created(
               json.object([
@@ -1199,9 +1279,40 @@ fn request_command_run(request: Request, ctx: Context) -> Response {
         }
       }
       Error(_) ->
-        bad_request("expected {project_id, command, reason?, session_id?}")
+        bad_request(
+          "expected {project_id, command, reason?, session_id?, timeout_s?}",
+        )
     }
   })
+}
+
+/// Which sandbox approved commands will run under, for the approval dialog.
+fn sandbox_status() -> Response {
+  let mode = case sandbox.mode() {
+    sandbox.Auto -> "auto"
+    sandbox.Off -> "off"
+  }
+  case sandbox.backend() {
+    Ok(backend) ->
+      json_ok(
+        json.object([
+          #("mode", json.string(mode)),
+          #("available", json.bool(True)),
+          #("backend", json.string(sandbox.backend_name(backend))),
+          #("protects", json.array(sandbox.protects(backend), json.string)),
+        ]),
+      )
+    Error(reason) ->
+      json_ok(
+        json.object([
+          #("mode", json.string(mode)),
+          #("available", json.bool(False)),
+          #("backend", json.null()),
+          #("reason", json.string(reason)),
+          #("protects", json.array([], json.string)),
+        ]),
+      )
+  }
 }
 
 fn list_tool_runs(request: Request, ctx: Context) -> Response {
@@ -1304,6 +1415,10 @@ fn sync_poc_feed(id: String, ctx: Context) -> Response {
           |> wisp.json_body(
             "{\"ok\":false,\"error\":\"template directory unreadable\"}",
           )
+        Error(sync.DirectoryTooBroad) ->
+          bad_request(
+            "local feed must be a templates folder, not /, a top-level folder or your home directory",
+          )
       }
   }
 }
@@ -1311,42 +1426,65 @@ fn sync_poc_feed(id: String, ctx: Context) -> Response {
 fn request_nuclei_run(id: String, request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, nuclei_run_input_decoder()), int.parse(id) {
-      Ok(input), Ok(poc_id) -> {
-        let mode = resolve_approval_mode(ctx, input.session_id)
-        case
-          tools.request_nuclei_run(
-            ctx.db,
-            input.project_id,
-            poc_id,
-            input.target,
-            input.reason,
-            mode,
-          )
-        {
-          Ok(#(approval_row, run)) -> {
-            let _ =
-              approvals.audit_record(
-                ctx.db,
-                "operator",
-                "tool.request",
-                "run_nuclei",
-                input.target,
-              )
-            json_created(
-              json.object([
-                #("approval", approval.to_json(approval_row)),
-                #("run", tool_run_json(run)),
-              ]),
-            )
-          }
+      Ok(input), Ok(poc_id) ->
+        case assets.list_by_project(ctx.db, input.project_id) {
           Error(_) -> wisp.internal_server_error()
+          Ok(project_assets) ->
+            // Scope is structural: a template only runs against a target
+            // the engagement already lists as an asset, never free text.
+            case
+              list.any(project_assets, fn(listed) {
+                listed.value == string.trim(input.target)
+              })
+            {
+              False ->
+                bad_request(
+                  "target must exactly match one of the project's assets; add it under Assets first",
+                )
+              True -> nuclei_request_in_scope(ctx, input, poc_id)
+            }
         }
-      }
       Error(_), _ ->
         bad_request("expected {project_id, target, reason?, session_id?}")
       _, Error(_) -> bad_request("poc id must be an integer")
     }
   })
+}
+
+fn nuclei_request_in_scope(
+  ctx: Context,
+  input: inputs.NucleiRunInput,
+  poc_id: Int,
+) -> Response {
+  let mode = resolve_approval_mode(ctx, input.session_id)
+  case
+    tools.request_nuclei_run(
+      ctx.db,
+      input.project_id,
+      poc_id,
+      string.trim(input.target),
+      input.reason,
+      mode,
+    )
+  {
+    Ok(#(approval_row, run)) -> {
+      let _ =
+        approvals.audit_record(
+          ctx.db,
+          "operator",
+          "tool.request",
+          "run_nuclei",
+          input.target,
+        )
+      json_created(
+        json.object([
+          #("approval", approval.to_json(approval_row)),
+          #("run", tool_run_json(run)),
+        ]),
+      )
+    }
+    Error(_) -> wisp.internal_server_error()
+  }
 }
 
 // -- MITM ---------------------------------------------------------------------
@@ -1436,6 +1574,7 @@ fn fuzz_send(request: Request, ctx: Context) -> Response {
                 )
               Error(fuzz.ParseError(error)) ->
                 bad_request("raw request parse failed: " <> raw_error(error))
+              Error(fuzz.ProjectMissing) -> wisp.not_found()
               Error(fuzz.Backend(_)) ->
                 wisp.response(502)
                 |> wisp.json_body(
@@ -1476,18 +1615,26 @@ fn resolve_fuzz_route(
                 Some(pid) if pid != profile.project_id ->
                   Error("egress profile belongs to a different project")
                 _ ->
-                  case
-                    egress.kind_from_string(egress.kind_to_string(profile.kind))
-                  {
-                    Ok(egress.Wireguard) | Ok(egress.Openvpn) ->
+                  case profile.kind {
+                    egress.Wireguard | egress.Openvpn ->
                       Error(
                         "VPN egress requires an external tunnel manager; connect it first or choose an HTTP/SOCKS5 profile",
                       )
-                    _ ->
+                    egress.Direct ->
                       Ok(FuzzRoute(
-                        proxy_url: egress.proxy_url(profile),
+                        proxy_url: None,
                         to_json: egress.to_json(profile),
                       ))
+                    egress.HttpProxy | egress.Socks5 ->
+                      case egress.proxy_url(profile) {
+                        Some(url) ->
+                          Ok(FuzzRoute(
+                            proxy_url: Some(url),
+                            to_json: egress.to_json(profile),
+                          ))
+                        None ->
+                          Error("proxy profile has an invalid host or port")
+                      }
                   }
               }
           }
@@ -1728,7 +1875,16 @@ fn list_campaigns(request: Request, ctx: Context) -> Response {
 fn create_campaign(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, campaign_input_decoder()) {
-      Ok(input) ->
+      Ok(input) -> {
+        let count = list.length(input.targets)
+        use <- bool.guard(
+          count < 1 || count > campaigns.max_targets,
+          bad_request(
+            "campaign must have 1-"
+            <> int.to_string(campaigns.max_targets)
+            <> " targets",
+          ),
+        )
         case
           campaigns.create_campaign(
             ctx.db,
@@ -1747,12 +1903,13 @@ fn create_campaign(request: Request, ctx: Context) -> Response {
                 "operator",
                 "campaign.create",
                 input.name,
-                int.to_string(list.length(input.targets)) <> " targets",
+                int.to_string(count) <> " targets",
               )
             json_created(campaign.campaign_to_json(created))
           }
           Error(_) -> wisp.internal_server_error()
         }
+      }
       Error(_) ->
         bad_request("expected {project_id, name, objective?, targets?}")
     }
@@ -1774,57 +1931,33 @@ fn launch_campaign(id: String, ctx: Context) -> Response {
   case int.parse(id) {
     Error(_) -> bad_request("campaign id must be an integer")
     Ok(campaign_id) ->
-      case campaigns.get_campaign(ctx.db, campaign_id) {
-        Error(_) -> wisp.internal_server_error()
-        Ok(None) -> wisp.not_found()
-        Ok(Some(found)) ->
-          case campaigns.list_targets(ctx.db, campaign_id) {
-            Error(_) -> wisp.internal_server_error()
-            Ok(targets) -> {
-              let created =
-                list.filter_map(targets, fn(target) {
-                  let prompt = found.objective <> "
-Target: " <> target.target <> "
-Campaign: " <> found.name
-                  case
-                    tasks.create_task(
-                      ctx.db,
-                      Some(found.project_id),
-                      "campaign",
-                      prompt,
-                    )
-                  {
-                    Ok(task) -> {
-                      let _ = campaigns.attach_task(ctx.db, target.id, task.id)
-                      orchestrator.send_enqueue(
-                        ctx.orchestrator,
-                        task.id,
-                        prompt,
-                      )
-                      Ok(task)
-                    }
-                    Error(_) -> Error(Nil)
-                  }
-                })
-              let _ =
-                campaigns.set_campaign_status(ctx.db, campaign_id, "running")
-              let _ =
-                approvals.audit_record(
-                  ctx.db,
-                  "operator",
-                  "campaign.launch",
-                  found.name,
-                  int.to_string(list.length(created)) <> " tasks queued",
-                )
-              json_ok(
-                json.object([
-                  #("ok", json.bool(True)),
-                  #("queued", json.int(list.length(created))),
-                  #("tasks", json.array(created, task_model.to_json)),
-                ]),
-              )
-            }
-          }
+      case campaigns.launch(ctx.db, campaign_id) {
+        Error(campaigns.NotLaunchable) ->
+          wisp.response(409)
+          |> wisp.json_body(
+            "{\"ok\":false,\"error\":\"campaign must exist, be unlaunched, and have 1-10 targets\"}",
+          )
+        Error(campaigns.LaunchStoreError(_)) -> wisp.internal_server_error()
+        Ok(created) -> {
+          list.each(created, fn(task) {
+            orchestrator.send_enqueue(ctx.orchestrator, task.id)
+          })
+          let _ =
+            approvals.audit_record(
+              ctx.db,
+              "operator",
+              "campaign.launch",
+              id,
+              int.to_string(list.length(created)) <> " tasks queued",
+            )
+          json_ok(
+            json.object([
+              #("ok", json.bool(True)),
+              #("queued", json.int(list.length(created))),
+              #("tasks", json.array(created, task_model.to_json)),
+            ]),
+          )
+        }
       }
   }
 }
@@ -1871,6 +2004,8 @@ fn orchestrator_status(ctx: Context) -> Response {
       #("runs", json.int(snapshot.runs)),
       #("completed", json.int(snapshot.completed)),
       #("failed", json.int(snapshot.failed)),
+      #("pending", json.int(snapshot.pending)),
+      #("busy", json.bool(snapshot.busy)),
     ]),
   )
 }
@@ -1885,17 +2020,22 @@ fn list_tasks(ctx: Context) -> Response {
 fn create_task(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, task_input_decoder()) {
-      Ok(input) ->
+      Ok(input) -> {
+        use <- bool.guard(
+          string.byte_size(input.prompt) > llm.max_user_bytes,
+          bad_request("task prompt exceeds the 8192-byte limit"),
+        )
         case
           tasks.create_task(ctx.db, input.project_id, input.kind, input.prompt)
         {
           Ok(record) -> {
             // The orchestrator persists status/result rows as it executes.
-            orchestrator.send_enqueue(ctx.orchestrator, record.id, input.prompt)
+            orchestrator.send_enqueue(ctx.orchestrator, record.id)
             json_created(task_model.to_json(record))
           }
           Error(_) -> wisp.internal_server_error()
         }
+      }
       Error(_) -> bad_request("expected {prompt, project_id?, kind?}")
     }
   })
@@ -1924,10 +2064,17 @@ fn save_agent_settings(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, model_settings_input_decoder()) {
       Ok(input) ->
-        case input.provider {
-          "openai" | "anthropic" ->
+        case
+          input.provider,
+          model_settings.endpoint_origin(
+            input.provider,
+            option.unwrap(input.endpoint, ""),
+          ),
+          model_settings.valid_key(input.api_key)
+        {
+          "openai", Ok(_), True | "anthropic", Ok(_), True ->
             case
-              model_settings.upsert(
+              model_settings.save(
                 ctx.db,
                 input.provider,
                 input.endpoint,
@@ -1942,13 +2089,15 @@ fn save_agent_settings(request: Request, ctx: Context) -> Response {
                     "operator",
                     "agent.settings",
                     input.provider,
-                    input.model,
+                    "",
                   )
                 ok_true()
               }
               Error(_) -> wisp.internal_server_error()
             }
-          _ -> bad_request("provider must be openai|anthropic")
+          "openai", _, _ | "anthropic", _, _ ->
+            bad_request("invalid model endpoint or API key format")
+          _, _, _ -> bad_request("provider must be openai|anthropic")
         }
       Error(_) -> bad_request("expected {provider, model, endpoint?, api_key?}")
     }
@@ -2000,18 +2149,35 @@ fn chat_messages(id: String, ctx: Context) -> Response {
 fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, chat_message_input_decoder()) {
-      Ok(content) ->
+      Ok(content) -> {
+        use <- bool.guard(
+          string.byte_size(content) > llm.max_user_bytes,
+          bad_request("chat message exceeds the 8192-byte limit"),
+        )
         case int.parse(id) {
           Ok(id) ->
             case tasks.add_message(ctx.db, id, "user", content) {
-              Ok(_) -> {
-                let reply = runtime.respond(ctx.db, id, content)
+              Ok(message) -> {
+                let before = result.unwrap(llm_usage.latest_id(ctx.db), 0)
+                let reply = runtime.respond(ctx.db, message)
                 let _ = tasks.add_message(ctx.db, id, "assistant", reply)
+                // The meter for this turn: the provider call it made, if
+                // any (local commands such as /help make none).
+                let usage = case llm_usage.since(ctx.db, before, "chat") {
+                  Ok(rows) ->
+                    case list.last(rows) {
+                      Ok(row) -> llm_usage.row_to_json(row)
+                      Error(_) -> json.null()
+                    }
+                  Error(_) -> json.null()
+                }
                 wisp.json_response(
                   json.to_string(
                     json.object([
                       #("ok", json.bool(True)),
                       #("reply", json.string(reply)),
+                      #("usage", usage),
+                      #("meter", agent_meter_json(ctx)),
                     ]),
                   ),
                   201,
@@ -2021,9 +2187,66 @@ fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
             }
           Error(_) -> bad_request("session id must be an integer")
         }
+      }
       Error(_) -> bad_request("expected {content}")
     }
   })
+}
+
+/// The console's meter (after Freehand's status line): provider calls
+/// against the budget, and tokens with their cached share. No cost.
+fn agent_usage(ctx: Context) -> Response {
+  case
+    llm_usage.totals(ctx.db, 3600),
+    llm_usage.totals(ctx.db, 86_400),
+    llm_usage.totals(ctx.db, 0),
+    llm_usage.recent(ctx.db, 20)
+  {
+    Ok(hour), Ok(day), Ok(all), Ok(recent) ->
+      json_ok(
+        json.object([
+          #("meter", agent_meter_json(ctx)),
+          #("last_hour", llm_usage.totals_to_json(hour)),
+          #("last_day", llm_usage.totals_to_json(day)),
+          #("all_time", llm_usage.totals_to_json(all)),
+          #("recent", json.array(recent, llm_usage.row_to_json)),
+          #(
+            "note",
+            json.string(
+              "Token counts are as the provider reported them; input includes cached tokens. Sentinel shows no cost estimate.",
+            ),
+          ),
+        ]),
+      )
+    _, _, _, _ -> wisp.internal_server_error()
+  }
+}
+
+fn agent_meter_json(ctx: Context) -> json.Json {
+  let #(minute, day) = result.unwrap(llm_usage.budget_used(ctx.db), #(0, 0))
+  json.object([
+    #("calls_this_minute", json.int(minute)),
+    #("calls_per_minute", json.int(model_settings.calls_per_minute)),
+    #("calls_today", json.int(day)),
+    #("calls_per_day", json.int(model_settings.calls_per_day)),
+    #("max_output_tokens", json.int(llm.max_output_tokens)),
+  ])
+}
+
+/// Headers on every response. The console uses inline script and styles,
+/// so the policy allows those, but it still confines connections, images
+/// and forms to this origin (blocking exfiltration from injected script)
+/// and refuses framing.
+fn security_headers(handler: fn() -> Response) -> Response {
+  handler()
+  |> response.set_header(
+    "content-security-policy",
+    "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
+  )
+  |> response.set_header("x-content-type-options", "nosniff")
+  |> response.set_header("x-frame-options", "DENY")
+  |> response.set_header("referrer-policy", "no-referrer")
+  |> response.set_header("cache-control", "no-store")
 }
 
 // -- Helpers -------------------------------------------------------------------
@@ -2072,7 +2295,13 @@ fn console_html(_config: Config) -> String {
   // The console is a static single-page operator UI. Reading it at request
   // time keeps local development iteration simple; the fallback preserves an
   // accessible open probe page if the file is missing from a release layout.
-  case simplifile.read("priv/static/console.html") {
+  // The application's priv directory works from any working directory;
+  // the relative path is the fallback for `gleam run` in the repo.
+  let path = case wisp.priv_directory("gleam_sentinel") {
+    Ok(priv) -> priv <> "/static/console.html"
+    Error(_) -> "priv/static/console.html"
+  }
+  case simplifile.read(path) {
     Ok(html) -> html
     Error(_) ->
       "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sentinel Console</title></head><body><main><h1>Sentinel Console</h1><p>Console asset missing. Open probes: <a href=\"/api/health\">health</a>, <a href=\"/api/version\">version</a>, <a href=\"/api/help\">help</a>.</p><p>Authorized targets only.</p></main></body></html>"

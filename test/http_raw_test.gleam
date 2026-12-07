@@ -79,3 +79,12 @@ pub fn parsed_port_is_none_test() {
   let assert Ok(request) = raw.parse_request(text)
   request.port |> should.equal(None)
 }
+
+pub fn parse_preserves_crlf_inside_body_test() {
+  let body = "first\r\nsecond"
+  let text =
+    "POST /submit HTTP/1.1\r\nHost: example.com\r\nContent-Length: 14\r\n\r\n"
+    <> body
+  let assert Ok(request) = raw.parse_request(text)
+  request.body |> should.equal(body)
+}
