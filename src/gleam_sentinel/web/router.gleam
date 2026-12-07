@@ -762,6 +762,14 @@ fn create_finding(request: Request, ctx: Context) -> Response {
                   )
                 json_created(finding.to_json(created))
               }
+              Error(sqlight.SqlightError(
+                _,
+                "finding asset must belong to its project",
+                _,
+              )) ->
+                bad_request(
+                  "asset_id must identify an asset in the finding's project",
+                )
               Error(_) -> wisp.internal_server_error()
             }
           Error(_) ->

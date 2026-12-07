@@ -13,10 +13,12 @@ import gleam_sentinel/config
 import gleam_sentinel/db
 import gleam_sentinel/mitm
 import gleam_sentinel/model/approval
+import gleam_sentinel/model/asset
 import gleam_sentinel/model/finding
 import gleam_sentinel/model/flow
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
+import gleam_sentinel/store/assets
 import gleam_sentinel/store/campaigns
 import gleam_sentinel/store/evidence
 import gleam_sentinel/store/findings
@@ -65,6 +67,36 @@ fn json_array_length(body: String) -> Int {
   let assert Ok(rows) =
     json.parse(from: body, using: decode.list(decode.dynamic))
   list.length(rows)
+}
+
+pub fn finding_creation_rejects_another_projects_asset_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(owner) = projects.create(connection, "Asset owner", "")
+  let assert Ok(other) = projects.create(connection, "Other project", "")
+  let assert Ok(asset) =
+    assets.create(connection, owner.id, asset.Domain, "example.invalid", [], "")
+  let create = fn(project_id) {
+    simulate.request(http.Post, "/api/findings")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("project_id", json.int(project_id)),
+        #("asset_id", json.int(asset.id)),
+        #("title", json.string("Finding")),
+      ]),
+    )
+    |> router.handle(ctx)
+  }
+  let rejected = create(other.id)
+  rejected.status |> should.equal(400)
+  body_contains(
+    rejected,
+    "asset_id must identify an asset in the finding's project",
+  )
+  |> should.be_true
+  create(owner.id).status |> should.equal(201)
 }
 
 pub fn campaign_creation_rejects_unlaunchable_target_counts_test() {
