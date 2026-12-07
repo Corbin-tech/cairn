@@ -198,6 +198,8 @@ fn execute_command_run(
       let text =
         "workspace: "
         <> result.workspace
+        <> "\nsandbox: "
+        <> result.sandbox
         <> "\nexit: "
         <> int.to_string(result.exit_code)
         <> "\n"
@@ -253,6 +255,8 @@ fn execute_nuclei_run(
       let text =
         "workspace: "
         <> result.workspace
+        <> "\nsandbox: "
+        <> result.sandbox
         <> "\nexit: "
         <> int.to_string(result.exit_code)
         <> "\nfindings_created: "

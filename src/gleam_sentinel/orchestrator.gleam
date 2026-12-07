@@ -8,7 +8,8 @@
 //// than fabricated output.
 
 import gleam/erlang/process.{type Subject}
-import gleam/option.{None, Some}
+import gleam/list
+import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
 import gleam_sentinel/agent.{ChatMessage, System, User}
@@ -23,22 +24,55 @@ pub type Message {
   Enqueue(task_id: Int)
   /// Ask for a snapshot of the queue.
   GetSnapshot(reply_with: Subject(Snapshot))
+  /// A worker finished its task (sent by the worker itself).
+  Finished(task_id: Int, outcome: Result(Nil, String))
+  /// A monitored worker exited; abnormal if no `Finished` came first.
+  WorkerDown(process.Down)
 }
 
 /// Counters reported to the API and dashboards.
 pub type Snapshot {
-  Snapshot(runs: Int, completed: Int, failed: Int)
+  Snapshot(runs: Int, completed: Int, failed: Int, pending: Int, busy: Bool)
 }
 
+/// Tasks run one at a time in a monitored worker process, so a slow
+/// provider call never blocks the actor: snapshots and enqueues are always
+/// answered at once.
 pub type State {
-  State(db: sqlight.Connection, runs: Int, completed: Int, failed: Int)
+  State(
+    db: sqlight.Connection,
+    self: Subject(Message),
+    queue: List(Int),
+    current: Option(Int),
+    runs: Int,
+    completed: Int,
+    failed: Int,
+  )
 }
 
 pub fn start(
   connection: sqlight.Connection,
 ) -> Result(Subject(Message), actor.StartError) {
   let started =
-    actor.new(State(db: connection, runs: 0, completed: 0, failed: 0))
+    actor.new_with_initialiser(1000, fn(self) {
+      let selector =
+        process.new_selector()
+        |> process.select(self)
+        |> process.select_monitors(WorkerDown)
+      State(
+        db: connection,
+        self:,
+        queue: [],
+        current: None,
+        runs: 0,
+        completed: 0,
+        failed: 0,
+      )
+      |> actor.initialised
+      |> actor.selecting(selector)
+      |> actor.returning(self)
+      |> Ok
+    })
     |> actor.on_message(handle_message)
     |> actor.start
   case started {
@@ -52,18 +86,26 @@ fn handle_message(
   message: Message,
 ) -> actor.Next(State, Message) {
   case message {
-    Enqueue(task_id) -> {
-      case execute(state.db, task_id) {
-        Ok(_) ->
-          actor.continue(
-            State(..state, runs: state.runs + 1, completed: state.completed + 1),
-          )
-        Error(_) ->
-          actor.continue(
-            State(..state, runs: state.runs + 1, failed: state.failed + 1),
-          )
+    Enqueue(task_id) ->
+      State(..state, queue: list.append(state.queue, [task_id]))
+      |> run_next
+      |> actor.continue
+    Finished(_, outcome) ->
+      State(..record(state, outcome), current: None)
+      |> run_next
+      |> actor.continue
+    WorkerDown(_) ->
+      case state.current {
+        // Finished already arrived: a normal exit.
+        None -> actor.continue(state)
+        Some(task_id) -> {
+          let reason = "task worker crashed before finishing"
+          let _ = tasks.set_task_result(state.db, task_id, task.Failed, reason)
+          State(..record(state, Error(reason)), current: None)
+          |> run_next
+          |> actor.continue
+        }
       }
-    }
     GetSnapshot(reply_with) -> {
       process.send(
         reply_with,
@@ -71,10 +113,37 @@ fn handle_message(
           runs: state.runs,
           completed: state.completed,
           failed: state.failed,
+          pending: list.length(state.queue),
+          busy: option.is_some(state.current),
         ),
       )
       actor.continue(state)
     }
+  }
+}
+
+fn record(state: State, outcome: Result(Nil, String)) -> State {
+  case outcome {
+    Ok(_) ->
+      State(..state, runs: state.runs + 1, completed: state.completed + 1)
+    Error(_) -> State(..state, runs: state.runs + 1, failed: state.failed + 1)
+  }
+}
+
+/// Start the next queued task if no worker is running.
+fn run_next(state: State) -> State {
+  case state.current, state.queue {
+    None, [task_id, ..rest] -> {
+      let db = state.db
+      let self = state.self
+      let worker =
+        process.spawn_unlinked(fn() {
+          process.send(self, Finished(task_id, execute(db, task_id)))
+        })
+      let _ = process.monitor(worker)
+      State(..state, queue: rest, current: Some(task_id))
+    }
+    _, _ -> state
   }
 }
 

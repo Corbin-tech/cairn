@@ -1,5 +1,5 @@
 -module(sentinel_exec_ffi).
--export([exec_in/4, which/1, ensure_dir/1, command_env/1]).
+-export([exec_in/5, which/1, ensure_dir/1, command_env/1, detect_sandbox/0, realpath/1]).
 
 %% Environment policy for approved commands. Only these variables pass
 %% through; everything else, including SENTINEL_TOKEN and any provider or
@@ -12,19 +12,28 @@
 -define(SECRET_MARKERS, ["KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD",
                          "CREDENTIAL"]).
 
-exec_in(Command, Dir, TimeoutMs, MaxBytes) ->
+%% Run Argv (an executable and its arguments: `/bin/sh -c ...`, or a sandbox
+%% wrapper around it) in Dir. Env is applied after the policy: every
+%% disallowed inherited variable is unset, then each {Name, Value} in Env
+%% is set (HOME and TMPDIR pointing into the workspace, for example).
+exec_in([Exe | Args], Dir, Env, TimeoutMs, MaxBytes) ->
     case filelib:is_dir(unicode:characters_to_list(Dir)) of
         false -> {error, invalid_workspace};
         true ->
-            case filelib:is_file("/bin/sh") of
+            case resolve_executable(Exe) of
                 false -> {error, shell_missing};
-                true ->
+                Path ->
+                    Sets = [{unicode:characters_to_list(K), unicode:characters_to_list(V)}
+                            || {K, V} <- Env],
+                    SetNames = [K || {K, _} <- Sets],
+                    Unsets = [U || {N, false} = U <- command_env(os:getenv()),
+                                   not lists:member(N, SetNames)],
                     Port = open_port(
-                        {spawn_executable, "/bin/sh"},
+                        {spawn_executable, Path},
                         [
-                            {args, ["-c", unicode:characters_to_list(Command)]},
+                            {args, [unicode:characters_to_list(A) || A <- Args]},
                             {cd, unicode:characters_to_list(Dir)},
-                            {env, command_env(os:getenv())},
+                            {env, Unsets ++ Sets},
                             binary,
                             exit_status,
                             stderr_to_stdout,
@@ -38,6 +47,90 @@ exec_in(Command, Dir, TimeoutMs, MaxBytes) ->
                     Deadline = erlang:monotonic_time(millisecond) + TimeoutMs,
                     collect(Port, OsPid, [], 0, MaxBytes, Deadline)
             end
+    end.
+
+close_port(Port) ->
+    try port_close(Port) catch _:_ -> ok end.
+
+resolve_executable(Exe) ->
+    Name = unicode:characters_to_list(Exe),
+    case filename:pathtype(Name) of
+        absolute ->
+            case filelib:is_regular(Name) of
+                true -> Name;
+                false -> false
+            end;
+        _ -> os:find_executable(Name)
+    end.
+
+%% The sandbox backend that works on this machine, probed once and cached:
+%% `{ok, seatbelt}`, `{ok, bubblewrap}`, or `{error, Reason}`.
+detect_sandbox() ->
+    case persistent_term:get({?MODULE, sandbox}, undefined) of
+        undefined ->
+            Found = probe_sandbox(os:type()),
+            persistent_term:put({?MODULE, sandbox}, Found),
+            Found;
+        Cached -> Cached
+    end.
+
+probe_sandbox({unix, darwin}) ->
+    Exe = "/usr/bin/sandbox-exec",
+    case filelib:is_regular(Exe) of
+        false -> {error, <<"sandbox-exec not found">>};
+        true ->
+            case run_quietly(Exe, ["-p", "(version 1)(allow default)", "/usr/bin/true"]) of
+                0 -> {ok, seatbelt};
+                _ -> {error, <<"sandbox-exec is present but refused a trivial profile">>}
+            end
+    end;
+probe_sandbox({unix, linux}) ->
+    case os:find_executable("bwrap") of
+        false -> {error, <<"bubblewrap (bwrap) is not installed">>};
+        Bwrap ->
+            Probe = ["--unshare-all", "--share-net", "--die-with-parent",
+                     "--ro-bind", "/", "/", "/bin/true"],
+            case run_quietly(Bwrap, Probe) of
+                0 -> {ok, bubblewrap};
+                _ -> {error, <<"bwrap cannot create a sandbox here (unprivileged user namespaces disabled, or an AppArmor policy blocks bwrap)">>}
+            end
+    end;
+probe_sandbox(_) ->
+    {error, <<"no supported sandbox on this operating system">>}.
+
+run_quietly(Exe, Args) ->
+    Port = open_port({spawn_executable, Exe},
+                     [{args, Args}, exit_status, stderr_to_stdout, binary, hide]),
+    wait_status(Port, erlang:monotonic_time(millisecond) + 5000).
+
+wait_status(Port, Deadline) ->
+    Remaining = max(0, Deadline - erlang:monotonic_time(millisecond)),
+    receive
+        {Port, {data, _}} -> wait_status(Port, Deadline);
+        {Port, {exit_status, Status}} -> Status
+    after Remaining ->
+        close_port(Port),
+        -1
+    end.
+
+%% Absolute path with every symlink resolved, as Seatbelt and bwrap compare
+%% real paths: an unresolved path in a rule silently matches nothing.
+realpath(Path) ->
+    Abs = filename:absname(unicode:characters_to_list(Path)),
+    unicode:characters_to_binary(resolve(filename:split(Abs), "/", 0)).
+
+resolve(_, Acc, Depth) when Depth > 40 -> Acc;
+resolve([], Acc, _) -> Acc;
+resolve(["/" | Rest], _, Depth) -> resolve(Rest, "/", Depth);
+resolve(["." | Rest], Acc, Depth) -> resolve(Rest, Acc, Depth);
+resolve([".." | Rest], Acc, Depth) -> resolve(Rest, filename:dirname(Acc), Depth);
+resolve([Part | Rest], Acc, Depth) ->
+    Next = filename:join(Acc, Part),
+    case file:read_link(Next) of
+        {ok, Target} ->
+            Absolute = filename:absname(Target, Acc),
+            resolve(filename:split(Absolute) ++ Rest, "/", Depth + 1);
+        {error, _} -> resolve(Rest, Next, Depth)
     end.
 
 %% The `{env, ...}` list for open_port: every inherited variable that the
@@ -88,7 +181,7 @@ collect(Port, OsPid, Acc, Size, MaxBytes, Deadline) ->
 %% closing the port alone leaves `sh -c` and its children running.
 timed_out(Port, OsPid, Acc, Size, MaxBytes) ->
     kill_tree(OsPid),
-    catch port_close(Port),
+    close_port(Port),
     {error, {timed_out, valid_utf8(finish(Acc, Size, MaxBytes))}}.
 
 kill_tree(undefined) -> ok;

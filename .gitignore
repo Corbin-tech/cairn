@@ -25,3 +25,6 @@ data/
 
 # OS
 .DS_Store
+
+# Scratch runtime directories from manual end-to-end runs (may hold tokens and keys)
+tmp_*/

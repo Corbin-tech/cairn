@@ -384,6 +384,20 @@ pub const migrations = [
     create index llm_usage_at on llm_usage(created_at);
     ",
   ),
+  #(
+    9,
+    "
+    create table login_failures (
+      id integer primary key,
+      username text not null,
+      at integer not null default (unixepoch())
+    );
+    create index login_failures_at on login_failures(at);
+    create trigger login_failures_prune after insert on login_failures begin
+      delete from login_failures where at <= new.at - 86400;
+    end;
+    ",
+  ),
 ]
 
 /// Open (creating if needed) the database and bring its schema up to date.

@@ -75,6 +75,39 @@ pub fn create(
   }
 }
 
+/// Create the first console user atomically. The conditional insert is one
+/// SQL statement, so concurrent bootstraps cannot both pass a separate
+/// count-then-create eligibility check.
+pub fn create_first(
+  connection: sqlight.Connection,
+  username: String,
+  password: String,
+) -> Result(Option(user.User), sqlight.Error) {
+  let username = string.trim(username)
+  case valid_credentials(username, password) {
+    False -> Error(unexpected("username or password does not meet policy"))
+    True -> {
+      let digest = hash_password(password)
+      case
+        sqlight.query(
+          "insert into users (username, password_hash)
+           select ?, ?
+           where not exists (select 1 from users)
+           returning id, username, created_at",
+          on: connection,
+          with: [sqlight.text(username), sqlight.text(digest)],
+          expecting: user.decoder(),
+        )
+      {
+        Ok([]) -> Ok(None)
+        Ok([created]) -> Ok(Some(created))
+        Ok(_) -> Error(unexpected("first-user insert returned multiple rows"))
+        Error(error) -> Error(error)
+      }
+    }
+  }
+}
+
 pub fn get_by_username(
   connection: sqlight.Connection,
   username: String,
@@ -181,7 +214,96 @@ pub fn verify_password(
         True -> get_by_username(connection, username)
         False -> Ok(None)
       }
-    Ok(_) -> Ok(None)
+    Ok(_) -> {
+      // Same PBKDF2 work for an unknown username, so response time does
+      // not reveal which usernames exist.
+      let _ = check_password(dummy_hash, password)
+      Ok(None)
+    }
+    Error(error) -> Error(error)
+  }
+}
+
+/// A well-formed hash that matches no password, for equal-time misses.
+const dummy_hash =
+  "00000000000000000000000000000000:210000:0000000000000000000000000000000000000000000000000000000000000000"
+
+/// Failed sign-ins allowed per username, and in total, before login is
+/// refused for a while. The machine token keeps working throughout.
+pub const max_failures_per_user = 5
+
+pub const failure_window_s = 900
+
+pub const max_failures_total = 30
+
+pub const total_window_s = 60
+
+/// Is login currently refused for this username?
+pub fn login_locked(
+  connection: sqlight.Connection,
+  username: String,
+) -> Result(Bool, sqlight.Error) {
+  let decoder = {
+    use user_failures <- decode.field(0, decode.int)
+    use all_failures <- decode.field(1, decode.int)
+    decode.success(#(user_failures, all_failures))
+  }
+  case
+    sqlight.query(
+      "select
+         coalesce(sum(username = ? and at > unixepoch() - ?), 0),
+         coalesce(sum(at > unixepoch() - ?), 0)
+       from login_failures where at > unixepoch() - ?",
+      on: connection,
+      with: [
+        sqlight.text(string.lowercase(username)),
+        sqlight.int(failure_window_s),
+        sqlight.int(total_window_s),
+        sqlight.int(int.max(failure_window_s, total_window_s)),
+      ],
+      expecting: decoder,
+    )
+  {
+    Ok([#(user_failures, all_failures)]) ->
+      Ok(
+        user_failures >= max_failures_per_user
+        || all_failures >= max_failures_total,
+      )
+    Ok(_) -> Error(unexpected("login failure query returned no row"))
+    Error(error) -> Error(error)
+  }
+}
+
+pub fn record_login_failure(
+  connection: sqlight.Connection,
+  username: String,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "insert into login_failures (username) values (?)",
+      on: connection,
+      with: [sqlight.text(string.lowercase(username))],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
+pub fn clear_login_failures(
+  connection: sqlight.Connection,
+  username: String,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "delete from login_failures where username = ?",
+      on: connection,
+      with: [sqlight.text(string.lowercase(username))],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
     Error(error) -> Error(error)
   }
 }

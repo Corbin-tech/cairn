@@ -47,6 +47,8 @@ On first boot Sentinel creates `data/sentinel.db` and `data/sentinel.token` (mod
 | `SENTINEL_OSINT_INTERVAL_MS` | `60000` | OSINT watcher poll interval |
 | `SENTINEL_APPROVAL_MODE` | `manual` | Default approval mode |
 | `SENTINEL_COMMAND_TIMEOUT_MS` | `300000` | Ceiling for one approved command; requests may ask for less |
+| `SENTINEL_SANDBOX` | `auto` | `auto`: run approved commands in Seatbelt (macOS) or bubblewrap (Linux) and refuse them when neither works; `off`: run unsandboxed |
+| `SENTINEL_SANDBOX_ALLOW_READ` | (empty) | Extra read-only folders for sandboxed commands, colon-separated |
 | `GITHUB_TOKEN` | unset | Optional GitHub API token for OSINT polling |
 
 Keep the console loopback-only unless you have independently secured the deployment.

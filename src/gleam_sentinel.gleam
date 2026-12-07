@@ -40,6 +40,7 @@ fn usage() -> String {
   <> "  SENTINEL_DB               sqlite path         (default data/sentinel.db)\n"
   <> "  SENTINEL_OSINT_INTERVAL_MS  watcher poll ms   (default 60000)\n"
   <> "  SENTINEL_COMMAND_TIMEOUT_MS  command ceiling (default 300000)\n"
+  <> "  SENTINEL_SANDBOX          auto|off            (default auto)\n"
   <> "  SENTINEL_APPROVAL_MODE    manual|auto|ai      (default "
   <> approval.mode_to_string(approval.Manual)
   <> ")\n"

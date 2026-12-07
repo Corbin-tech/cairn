@@ -12,6 +12,7 @@ import gleam_sentinel/db
 import gleam_sentinel/mitm
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
+import gleam_sentinel/sandbox
 import gleam_sentinel/version
 import gleam_sentinel/web/auth
 import gleam_sentinel/web/context.{Context}
@@ -97,7 +98,22 @@ fn banner(config: Config) -> String {
   <> "  api token: "
   <> auth.token_file_path(config.data_dir)
   <> " (bearer token; see docs/security.md)\n"
+  <> "  sandbox:   "
+  <> sandbox_line()
+  <> "\n"
   <> "  WARNING: authorized targets only - see docs/security.md\n"
+}
+
+fn sandbox_line() -> String {
+  case sandbox.backend() {
+    Ok(sandbox.Unsandboxed) ->
+      "OFF (SENTINEL_SANDBOX=off): approved commands can read data/ and your home"
+    Ok(backend) ->
+      sandbox.backend_name(backend)
+      <> " (approved commands cannot reach data/ or your home)"
+    Error(reason) ->
+      "UNAVAILABLE - approved commands will be refused (" <> reason <> ")"
+  }
 }
 
 fn describe_db_error(error: sqlight.Error) -> String {

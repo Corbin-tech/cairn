@@ -40,11 +40,12 @@ pub fn timeout_stops_the_whole_process_tree_test() {
       1000,
     )
   string.contains(output, "started") |> should.be_true
+  // Checked from outside the sandbox: inside a different sandbox
+  // `kill -0` is refused anyway and would always look "stopped".
   let assert Ok(check) =
-    runtime.run_command_in(
-      data_dir,
-      2,
+    runtime.run_fixed(
       "if kill -0 $(cat child.pid) 2>/dev/null; then echo alive; else echo stopped; fi",
+      runtime.workspace_path(data_dir, 2),
       5000,
     )
   string.trim(check.output) |> should.equal("stopped")

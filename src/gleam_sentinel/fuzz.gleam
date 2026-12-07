@@ -9,15 +9,18 @@ import gleam/hackney
 import gleam/http
 import gleam/http/request.{type Request}
 import gleam/http/response.{type Response}
-import gleam/option.{type Option, Some}
+import gleam/int
+import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam_sentinel/http/raw
 import gleam_sentinel/model/flow
 import gleam_sentinel/store/flows
+import gleam_sentinel/store/projects
 import sqlight
 
 pub type SendError {
   ParseError(error: raw.ParseError)
+  ProjectMissing
   Backend(engine: String)
 }
 
@@ -30,6 +33,14 @@ pub fn send(
   use_tls: Bool,
   proxy_url: Option(String),
 ) -> Result(flow.Flow, SendError) {
+  use Nil <- result.try(case project_id {
+    Some(id) ->
+      case projects.get(connection, id) {
+        Ok(Some(_)) -> Ok(Nil)
+        _ -> Error(ProjectMissing)
+      }
+    None -> Ok(Nil)
+  })
   use request <- result.try(
     raw.parse_request(raw_request) |> result.map_error(ParseError),
   )
@@ -95,11 +106,17 @@ pub fn send_request_via(
       proxy,
     )
   {
-    Ok(#(status, headers, body_bits)) ->
-      case bit_array.to_string(body_bits) {
-        Ok(body) -> Ok(response.Response(status:, headers:, body:))
-        Error(_) -> Error(Backend("response was not valid UTF-8"))
+    Ok(#(status, headers, body_bits)) -> {
+      let body = case bit_array.to_string(body_bits) {
+        Ok(text) -> text
+        Error(_) ->
+          "[binary response body: "
+          <> int.to_string(bit_array.byte_size(body_bits))
+          <> " bytes; base64-encoded below]\n"
+          <> bit_array.base64_encode(body_bits, True)
       }
+      Ok(response.Response(status:, headers:, body:))
+    }
     Error(reason) -> Error(Backend(reason))
   }
 }

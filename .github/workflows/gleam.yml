@@ -24,6 +24,13 @@ jobs:
         run: gleam format --check
       - name: Type check
         run: gleam check
+      - name: Install bubblewrap (sandbox for approved commands)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y bubblewrap
+          # Ubuntu 24.04+ restricts unprivileged user namespaces with
+          # AppArmor; bwrap needs them to build the sandbox.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Run tests
         run: gleam test
       - name: Coverage

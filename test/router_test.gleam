@@ -11,6 +11,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleam_sentinel/config
 import gleam_sentinel/db
+import gleam_sentinel/evidence as evidence_files
 import gleam_sentinel/mitm
 import gleam_sentinel/model/approval
 import gleam_sentinel/model/asset
@@ -25,9 +26,11 @@ import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
 import gleam_sentinel/store/model_settings
 import gleam_sentinel/store/projects
+import gleam_sentinel/store/users
 import gleam_sentinel/web/context.{type Context}
 import gleam_sentinel/web/router
 import gleeunit/should
+import simplifile
 import sqlight
 import wisp
 import wisp/simulate
@@ -495,4 +498,130 @@ pub fn command_timeout_is_clamped_and_shown_to_the_approver_test() {
   response.status |> should.equal(201)
   body_contains(response, "check [timeout 300s]") |> should.be_true
   body_contains(response, "\\\"timeout_s\\\":300") |> should.be_true
+}
+
+pub fn security_headers_are_on_every_response_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let open = router.handle(simulate.request(http.Get, "/api/health"), ctx)
+  let denied = router.handle(simulate.request(http.Get, "/api/projects"), ctx)
+  list.each([open, denied], fn(response) {
+    let headers = response.headers
+    list.key_find(headers, "x-content-type-options")
+    |> should.equal(Ok("nosniff"))
+    list.key_find(headers, "x-frame-options") |> should.equal(Ok("DENY"))
+    let assert Ok(policy) = list.key_find(headers, "content-security-policy")
+    string.contains(policy, "connect-src 'self'") |> should.be_true
+    string.contains(policy, "frame-ancestors 'none'") |> should.be_true
+  })
+}
+
+pub fn auth_status_does_not_reveal_the_token_path_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let response =
+    router.handle(simulate.request(http.Get, "/api/auth/status"), ctx)
+  response.status |> should.equal(200)
+  body_contains(response, "sentinel.token") |> should.be_false
+  body_contains(response, "bootstrap_required") |> should.be_true
+}
+
+pub fn login_is_refused_after_repeated_failures_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(_) =
+    users.create(connection, "operator", "correct horse battery")
+  let login = fn(password) {
+    simulate.request(http.Post, "/api/auth/login")
+    |> simulate.json_body(
+      json.object([
+        #("username", json.string("operator")),
+        #("password", json.string(password)),
+      ]),
+    )
+    |> router.handle(ctx)
+  }
+  list.each([1, 2, 3, 4, 5], fn(_) {
+    login("wrong password!!").status |> should.equal(401)
+  })
+  // Even the right password is refused while the lock holds.
+  login("correct horse battery").status |> should.equal(429)
+}
+
+pub fn nuclei_target_must_be_a_listed_asset_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(project) = projects.create(connection, "Scope", "")
+  let assert Ok(_) =
+    assets.create(
+      connection,
+      project.id,
+      asset.Url,
+      "https://in.example",
+      [],
+      "",
+    )
+  let response =
+    simulate.request(http.Post, "/api/pocs/1/run")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("project_id", json.int(project.id)),
+        #("target", json.string("https://elsewhere.example")),
+      ]),
+    )
+    |> router.handle(ctx)
+  response.status |> should.equal(400)
+  body_contains(response, "project's assets") |> should.be_true
+}
+
+pub fn orchestrator_status_reports_its_queue_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let response =
+    simulate.request(http.Get, "/api/orchestrator")
+    |> authed
+    |> router.handle(ctx)
+  response.status |> should.equal(200)
+  body_contains(response, "\"pending\":0") |> should.be_true
+  body_contains(response, "\"busy\":false") |> should.be_true
+}
+
+pub fn deleting_a_project_removes_its_evidence_files_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(project) = projects.create(connection, "Cleanup", "")
+  let assert Ok(found) =
+    findings.create(
+      connection,
+      project.id,
+      None,
+      "leak",
+      finding.High,
+      None,
+      "",
+    )
+  let assert Ok(_) =
+    evidence_files.save(
+      connection,
+      ctx.config.data_dir,
+      found.id,
+      "proof.txt",
+      <<"proof":utf8>>,
+      None,
+    )
+  let dir = evidence_files.evidence_dir(ctx.config.data_dir, found.id)
+  simplifile.is_directory(dir) |> should.equal(Ok(True))
+  let response =
+    simulate.request(http.Delete, "/api/projects/" <> int.to_string(project.id))
+    |> authed
+    |> router.handle(ctx)
+  response.status |> should.equal(200)
+  simplifile.is_directory(dir) |> should.equal(Ok(False))
 }
