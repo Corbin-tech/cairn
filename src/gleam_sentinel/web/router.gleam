@@ -2213,7 +2213,7 @@ fn agent_usage(ctx: Context) -> Response {
           #(
             "note",
             json.string(
-              "Token counts are as the provider reported them; input includes cached tokens. Sentinel shows no cost estimate.",
+              "Token counts are as the provider reported them; input includes cached tokens. Cairn shows no cost estimate.",
             ),
           ),
         ]),
@@ -2304,6 +2304,6 @@ fn console_html(_config: Config) -> String {
   case simplifile.read(path) {
     Ok(html) -> html
     Error(_) ->
-      "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sentinel Console</title></head><body><main><h1>Sentinel Console</h1><p>Console asset missing. Open probes: <a href=\"/api/health\">health</a>, <a href=\"/api/version\">version</a>, <a href=\"/api/help\">help</a>.</p><p>Authorized targets only.</p></main></body></html>"
+      "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Cairn Console</title></head><body><main><h1>Cairn Console</h1><p>Console asset missing. Open probes: <a href=\"/api/health\">health</a>, <a href=\"/api/version\">version</a>, <a href=\"/api/help\">help</a>.</p><p>Authorized targets only.</p></main></body></html>"
   }
 }

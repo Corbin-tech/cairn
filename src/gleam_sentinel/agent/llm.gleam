@@ -309,7 +309,7 @@ fn system_prompt(messages: List(ChatMessage)) -> String {
   {
     Ok(prompt) -> prompt
     Error(_) ->
-      "You are Sentinel's authorized-security-testing assistant. Stay inside the approved project scope; side effects require approvals."
+      "You are Cairn's authorized-security-testing assistant. Stay inside the approved project scope; side effects require approvals."
   }
 }
 

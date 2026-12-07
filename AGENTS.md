@@ -15,6 +15,8 @@ Commands: `gleam check` (types), `gleam test` (suite), `gleam run` (console on :
 
 ## Conventions that matter
 
+- The product name users see is **Cairn** (console, banner, API `app`, reports, prompts, docs). Code, package (`gleam_sentinel`), FFI modules, `SENTINEL_*` env vars, `data/sentinel.*` files and storage keys keep the old name on purpose: do not rename them. Mascot SVGs live in `docs/brand/`; the console draws the same rock inline (`rock()` in `console.html`).
+
 - Calls to your own functions use **positional** arguments; labels only where a dependency declares them (sqlight, mist, wisp). Gleam rejects labels the callee did not declare.
 - State machines (approval decide-once, task lifecycle) live in `model/` and must stay one-way; stores enforce them, handlers map `Error(Nil)` to 409/400 in this spirit.
 - Any state change worth reviewing writes an `audit_log` row.
