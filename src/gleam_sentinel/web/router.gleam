@@ -17,6 +17,7 @@ import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam_sentinel/agent
+import gleam_sentinel/agent/runtime
 import gleam_sentinel/config.{type Config}
 import gleam_sentinel/evidence
 import gleam_sentinel/fuzz
@@ -24,33 +25,47 @@ import gleam_sentinel/http/raw
 import gleam_sentinel/mitm
 import gleam_sentinel/model/approval
 import gleam_sentinel/model/asset
+import gleam_sentinel/model/campaign
+import gleam_sentinel/model/egress
 import gleam_sentinel/model/finding
 import gleam_sentinel/model/flow
 import gleam_sentinel/model/poc
 import gleam_sentinel/model/project
 import gleam_sentinel/model/task as task_model
+import gleam_sentinel/model/user
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
+import gleam_sentinel/poc/sync
 import gleam_sentinel/report
 import gleam_sentinel/store/approvals
 import gleam_sentinel/store/assets
+import gleam_sentinel/store/campaigns
+import gleam_sentinel/store/egress as egress_store
 import gleam_sentinel/store/evidence as evidence_store
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
+import gleam_sentinel/store/model_settings
 import gleam_sentinel/store/osint
 import gleam_sentinel/store/pocs
 import gleam_sentinel/store/projects
 import gleam_sentinel/store/tasks
+import gleam_sentinel/store/tool_runs
+import gleam_sentinel/store/users
 import gleam_sentinel/version
 import gleam_sentinel/web/auth
 import gleam_sentinel/web/context.{type Context}
 import gleam_sentinel/web/inputs.{
-  approval_input_decoder, asset_input_decoder, chat_message_input_decoder,
-  decision_input_decoder, evidence_input_decoder, feed_input_decoder,
-  finding_input_decoder, fuzz_input_decoder, osint_repo_input_decoder,
-  project_input_decoder, session_input_decoder, session_mode_input_decoder,
+  approval_input_decoder, asset_input_decoder, campaign_input_decoder,
+  chat_message_input_decoder, credentials_input_decoder, decision_input_decoder,
+  device_input_decoder, egress_input_decoder, evidence_input_decoder,
+  feed_input_decoder, finding_input_decoder, fuzz_input_decoder,
+  mitm_start_input_decoder, model_settings_input_decoder,
+  nuclei_run_input_decoder, osint_repo_input_decoder, project_input_decoder,
+  run_command_input_decoder, session_input_decoder, session_mode_input_decoder,
   status_input_decoder, task_input_decoder,
 }
+import gleam_sentinel/web/tools
+import simplifile
 import sqlight
 import wisp.{type Request, type Response}
 
@@ -61,14 +76,27 @@ pub fn handle(request: Request, ctx: Context) -> Response {
   // Bearer-token gate: every route except the open probes requires the
   // token, so a stray local process cannot drive approvals, deletions
   // or the fuzz sender.
-  case auth.is_open_route(segments) || auth.authorised(request, ctx.api_token) {
+  case
+    auth.is_open_route(segments)
+    || auth.authorised_operator(request, ctx.api_token, ctx.db)
+  {
     True ->
       case request.method, segments {
         // -- Meta --------------------------------------------------------
         http.Get, [] -> console_page(ctx.config)
         http.Get, ["api", "health"] -> health()
         http.Get, ["api", "version"] -> json_ok(version_payload())
+        http.Get, ["api", "help"] -> api_help()
+        http.Get, ["api", "probes", "ready"] -> readiness_probe(ctx)
         http.Get, ["api", "console"] -> console_page(ctx.config)
+
+        // -- Console user auth ------------------------------------------------
+        http.Get, ["api", "auth", "status"] -> auth_status(ctx)
+        http.Post, ["api", "auth", "bootstrap"] -> auth_bootstrap(request, ctx)
+        http.Post, ["api", "auth", "login"] -> auth_login(request, ctx)
+        http.Post, ["api", "auth", "logout"] -> auth_logout(request, ctx)
+        http.Get, ["api", "users"] -> list_users(ctx)
+        http.Post, ["api", "users"] -> create_user(request, ctx)
 
         // -- Projects ------------------------------------------------------
         http.Get, ["api", "projects"] -> list_projects(ctx)
@@ -103,16 +131,31 @@ pub fn handle(request: Request, ctx: Context) -> Response {
         http.Post, ["api", "approvals", id, "decision"] ->
           decide_approval(id, request, ctx)
         http.Get, ["api", "audit"] -> list_audit(ctx)
+        http.Post, ["api", "tools", "run-command"] ->
+          request_command_run(request, ctx)
+        http.Get, ["api", "tools", "runs"] -> list_tool_runs(request, ctx)
 
         // -- POC library -----------------------------------------------
         http.Get, ["api", "pocs"] -> list_pocs(request, ctx)
         http.Get, ["api", "poc-feeds"] -> list_poc_feeds(ctx)
         http.Post, ["api", "poc-feeds"] -> create_poc_feed(request, ctx)
+        http.Post, ["api", "poc-feeds", id, "sync"] -> sync_poc_feed(id, ctx)
+        http.Post, ["api", "pocs", id, "run"] ->
+          request_nuclei_run(id, request, ctx)
 
         // -- WebFuzz + flows + MITM ---------------------------------------
         http.Post, ["api", "fuzz", "send"] -> fuzz_send(request, ctx)
         http.Get, ["api", "flows"] -> list_flows(request, ctx)
-        http.Get, ["api", "mitm"] -> json_ok(mitm.status_json())
+        http.Get, ["api", "mitm"] -> mitm_status(ctx)
+        http.Post, ["api", "mitm"] -> start_mitm(request, ctx)
+        http.Delete, ["api", "mitm"] -> stop_mitm(ctx)
+
+        // -- Egress profiles -----------------------------------------------
+        http.Get, ["api", "egress"] -> list_egress(request, ctx)
+        http.Post, ["api", "egress"] -> create_egress(request, ctx)
+        http.Patch, ["api", "egress", id] ->
+          set_egress_enabled(id, request, ctx)
+        http.Delete, ["api", "egress", id] -> delete_egress(id, ctx)
 
         // -- OSINT --------------------------------------------------------
         http.Get, ["api", "osint", "repos"] -> list_osint_repos(ctx)
@@ -121,6 +164,16 @@ pub fn handle(request: Request, ctx: Context) -> Response {
           osint_events(id, ctx)
         http.Get, ["api", "osint", "status"] -> osint_status(ctx)
 
+        // -- Campaigns + devices -------------------------------------------
+        http.Get, ["api", "campaigns"] -> list_campaigns(request, ctx)
+        http.Post, ["api", "campaigns"] -> create_campaign(request, ctx)
+        http.Get, ["api", "campaigns", id, "targets"] ->
+          list_campaign_targets(id, ctx)
+        http.Post, ["api", "campaigns", id, "launch"] ->
+          launch_campaign(id, ctx)
+        http.Get, ["api", "devices"] -> list_devices(ctx)
+        http.Post, ["api", "devices"] -> create_device(request, ctx)
+
         // -- Orchestrator + tasks ---------------------------------------
         http.Get, ["api", "orchestrator"] -> orchestrator_status(ctx)
         http.Get, ["api", "tasks"] -> list_tasks(ctx)
@@ -128,6 +181,9 @@ pub fn handle(request: Request, ctx: Context) -> Response {
 
         // -- Agent + chat sessions ---------------------------------------
         http.Get, ["api", "agent", "tools"] -> agent_tools()
+        http.Get, ["api", "agent", "settings"] -> agent_settings(ctx)
+        http.Put, ["api", "agent", "settings"] ->
+          save_agent_settings(request, ctx)
         http.Post, ["api", "sessions"] -> create_chat_session(request, ctx)
         http.Get, ["api", "sessions", id] -> show_session(id, ctx)
         http.Patch, ["api", "sessions", id] ->
@@ -172,6 +228,298 @@ fn version_payload() -> json.Json {
 
 fn console_page(config: Config) -> Response {
   wisp.html_response(console_html(config), 200)
+}
+
+// -- API help + readiness -----------------------------------------------------
+
+fn api_help() -> Response {
+  json_ok(
+    json.object([
+      #("name", json.string(version.app_name)),
+      #(
+        "authorization",
+        json.string(
+          "Authorization: Bearer <machine token or signed-in user session token>",
+        ),
+      ),
+      #(
+        "open_probes",
+        json.array(
+          [
+            "/api/health",
+            "/api/version",
+            "/api/help",
+            "/api/probes/ready",
+            "/api/auth/status",
+          ],
+          json.string,
+        ),
+      ),
+      #(
+        "authentication",
+        json.array(
+          [
+            "POST /api/auth/bootstrap (open only until first user exists)",
+            "POST /api/auth/login",
+            "POST /api/auth/logout",
+            "GET/POST /api/users",
+          ],
+          json.string,
+        ),
+      ),
+      #(
+        "feature_groups",
+        json.object([
+          #(
+            "projects",
+            json.array(
+              [
+                "GET/POST /api/projects",
+                "GET /api/projects/:id/dashboard",
+                "GET /api/projects/:id/report.md",
+              ],
+              json.string,
+            ),
+          ),
+          #(
+            "assets_findings",
+            json.array(
+              [
+                "GET/POST /api/assets",
+                "GET/POST /api/findings",
+                "POST /api/findings/:id/evidence",
+              ],
+              json.string,
+            ),
+          ),
+          #(
+            "traffic",
+            json.array(
+              [
+                "POST /api/fuzz/send",
+                "GET /api/flows",
+                "GET/POST/DELETE /api/mitm",
+                "GET/POST/PATCH/DELETE /api/egress",
+              ],
+              json.string,
+            ),
+          ),
+          #(
+            "operations",
+            json.array(
+              [
+                "GET/POST /api/approvals",
+                "POST /api/approvals/:id/decision",
+                "POST /api/tools/run-command",
+                "GET /api/tools/runs",
+                "GET /api/audit",
+                "GET/POST /api/tasks",
+              ],
+              json.string,
+            ),
+          ),
+          #(
+            "intelligence",
+            json.array(
+              [
+                "GET /api/pocs",
+                "GET/POST /api/poc-feeds",
+                "POST /api/poc-feeds/:id/sync",
+                "POST /api/pocs/:id/run",
+                "GET/POST /api/osint/repos",
+                "GET/POST /api/campaigns",
+                "POST /api/campaigns/:id/launch",
+                "GET/POST /api/devices",
+              ],
+              json.string,
+            ),
+          ),
+          #(
+            "agent",
+            json.array(
+              [
+                "GET/PUT /api/agent/settings",
+                "GET /api/agent/tools",
+                "POST /api/sessions",
+                "POST /api/sessions/:id/messages",
+              ],
+              json.string,
+            ),
+          ),
+        ]),
+      ),
+      #(
+        "safety",
+        json.string(
+          "Authorized targets only. Side-effecting tools require approval; audit_log is append-only.",
+        ),
+      ),
+    ]),
+  )
+}
+
+fn readiness_probe(ctx: Context) -> Response {
+  let db_ready = case projects.list(ctx.db) {
+    Ok(_) -> True
+    Error(_) -> False
+  }
+  let watcher_ready = watcher.status(ctx.watcher).polls >= 0
+  let orchestrator_ready = orchestrator.snapshot(ctx.orchestrator).runs >= 0
+  let ready = db_ready && watcher_ready && orchestrator_ready
+  let status = case ready {
+    True -> 200
+    False -> 503
+  }
+  wisp.json_response(
+    json.to_string(
+      json.object([
+        #("ready", json.bool(ready)),
+        #("database", json.bool(db_ready)),
+        #("watcher", json.bool(watcher_ready)),
+        #("orchestrator", json.bool(orchestrator_ready)),
+      ]),
+    ),
+    status,
+  )
+}
+
+// -- Console user auth ---------------------------------------------------------
+
+fn auth_status(ctx: Context) -> Response {
+  case users.count(ctx.db) {
+    Ok(count) ->
+      json_ok(
+        json.object([
+          #("users", json.int(count)),
+          #("bootstrap_required", json.bool(count == 0)),
+          #(
+            "machine_token_file",
+            json.string(auth.token_file_path(ctx.config.data_dir)),
+          ),
+        ]),
+      )
+    Error(_) -> wisp.internal_server_error()
+  }
+}
+
+fn auth_bootstrap(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, credentials_input_decoder()) {
+      Ok(input) ->
+        case users.count(ctx.db) {
+          Ok(0) ->
+            case users.create(ctx.db, input.username, input.password) {
+              Ok(created) -> {
+                let _ = users.prune_expired(ctx.db)
+                case users.create_session(ctx.db, created.id) {
+                  Ok(token) -> {
+                    let _ =
+                      approvals.audit_record(
+                        ctx.db,
+                        created.username,
+                        "auth.bootstrap",
+                        created.username,
+                        "first console user",
+                      )
+                    json_created(auth_session_json(created, token))
+                  }
+                  Error(_) -> wisp.internal_server_error()
+                }
+              }
+              Error(_) ->
+                bad_request(
+                  "username must be 2-80 chars; password at least 12 chars",
+                )
+            }
+          Ok(_) ->
+            wisp.response(409)
+            |> wisp.json_body(
+              "{\"ok\":false,\"error\":\"bootstrap already completed\"}",
+            )
+          Error(_) -> wisp.internal_server_error()
+        }
+      Error(_) -> bad_request("expected {username, password}")
+    }
+  })
+}
+
+fn auth_login(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, credentials_input_decoder()) {
+      Ok(input) ->
+        case users.verify_password(ctx.db, input.username, input.password) {
+          Error(_) -> wisp.internal_server_error()
+          Ok(None) ->
+            wisp.response(401)
+            |> wisp.json_body(
+              "{\"ok\":false,\"error\":\"invalid username or password\"}",
+            )
+          Ok(Some(found)) -> {
+            let _ = users.prune_expired(ctx.db)
+            case users.create_session(ctx.db, found.id) {
+              Ok(token) -> json_ok(auth_session_json(found, token))
+              Error(_) -> wisp.internal_server_error()
+            }
+          }
+        }
+      Error(_) -> bad_request("expected {username, password}")
+    }
+  })
+}
+
+fn auth_session_json(account: user.User, token: String) -> json.Json {
+  json.object([
+    #("ok", json.bool(True)),
+    #("token", json.string(token)),
+    #("token_type", json.string("bearer")),
+    #("expires_in", json.int(43_200)),
+    #("user", user.to_json(account)),
+  ])
+}
+
+fn auth_logout(request: Request, ctx: Context) -> Response {
+  case auth.bearer_token(request) {
+    Error(_) -> bad_request("missing bearer token")
+    Ok(token) ->
+      case users.delete_session(ctx.db, token) {
+        Ok(Nil) -> ok_true()
+        Error(_) -> wisp.internal_server_error()
+      }
+  }
+}
+
+fn create_user(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, credentials_input_decoder()) {
+      Ok(input) ->
+        case users.create(ctx.db, input.username, input.password) {
+          Ok(created) -> {
+            let _ =
+              approvals.audit_record(
+                ctx.db,
+                "operator",
+                "user.create",
+                created.username,
+                "",
+              )
+            json_created(user.to_json(created))
+          }
+          Error(_) ->
+            wisp.response(409)
+            |> wisp.json_body(
+              "{\"ok\":false,\"error\":\"user exists or credentials do not meet policy\"}",
+            )
+        }
+      Error(_) -> bad_request("expected {username, password}")
+    }
+  })
+}
+
+fn list_users(ctx: Context) -> Response {
+  case users.list(ctx.db) {
+    Ok(rows) -> json_ok(json.array(rows, user.to_json))
+    Error(_) -> wisp.internal_server_error()
+  }
 }
 
 // -- Projects -----------------------------------------------------------------
@@ -728,13 +1076,30 @@ fn decide_approval(id: String, request: Request, ctx: Context) -> Response {
         case int.parse(id), parse_verdict(verdict) {
           Ok(id), Ok(verdict) ->
             case approvals.decide(ctx.db, id, verdict) {
-              Ok(updated) ->
+              Ok(updated) -> {
+                let executions = case verdict {
+                  approval.Approve ->
+                    tools.execute_approved(ctx.db, ctx.config, updated.id)
+                  approval.Deny -> []
+                }
+                list.each(executions, fn(execution) {
+                  let _ =
+                    approvals.audit_record(
+                      ctx.db,
+                      "operator",
+                      "tool.exec",
+                      execution.run.tool,
+                      option.unwrap(execution.output, ""),
+                    )
+                })
                 json_ok(
                   json.object([
                     #("ok", json.bool(True)),
                     #("approval", approval.to_json(updated)),
+                    #("executions", json.array(executions, tools.summary_json)),
                   ]),
                 )
+              }
               Error(_) ->
                 wisp.response(409)
                 |> wisp.json_body(
@@ -774,6 +1139,75 @@ fn list_audit(ctx: Context) -> Response {
       )
     Error(_) -> wisp.internal_server_error()
   }
+}
+
+// -- Approval-gated tools ------------------------------------------------------
+
+fn request_command_run(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, run_command_input_decoder()) {
+      Ok(input) -> {
+        let mode = resolve_approval_mode(ctx, input.session_id)
+        case
+          tools.request_run_command(
+            ctx.db,
+            input.project_id,
+            input.command,
+            input.reason,
+            mode,
+          )
+        {
+          Ok(#(approval_row, run)) -> {
+            let _ =
+              approvals.audit_record(
+                ctx.db,
+                "operator",
+                "tool.request",
+                "run_command",
+                input.command,
+              )
+            json_created(
+              json.object([
+                #("approval", approval.to_json(approval_row)),
+                #("run", tool_run_json(run)),
+                #(
+                  "note",
+                  json.string(
+                    "pending approvals do not execute; approve /api/approvals/:id/decision to run inside the project workspace",
+                  ),
+                ),
+              ]),
+            )
+          }
+          Error(_) -> wisp.internal_server_error()
+        }
+      }
+      Error(_) ->
+        bad_request("expected {project_id, command, reason?, session_id?}")
+    }
+  })
+}
+
+fn list_tool_runs(request: Request, ctx: Context) -> Response {
+  let limit = parse_limit(param(wisp.get_query(request), "limit"))
+  case tool_runs.list(ctx.db, limit) {
+    Ok(rows) -> json_ok(json.array(rows, tool_run_json))
+    Error(_) -> wisp.internal_server_error()
+  }
+}
+
+fn tool_run_json(run: tool_runs.ToolRun) -> json.Json {
+  json.object([
+    #("id", json.int(run.id)),
+    #("approval_id", json.int(run.approval_id)),
+    #("project_id", json.nullable(run.project_id, json.int)),
+    #("tool", json.string(run.tool)),
+    #("input", json.string(run.input_json)),
+    #("status", json.string(run.status)),
+    #("output", json.nullable(run.output, json.string)),
+    #("created_at", json.string(run.created_at)),
+    #("completed_at", json.nullable(run.completed_at, json.string)),
+  ])
 }
 
 // -- POC library --------------------------------------------------------------
@@ -819,25 +1253,230 @@ fn create_poc_feed(request: Request, ctx: Context) -> Response {
   })
 }
 
+fn sync_poc_feed(id: String, ctx: Context) -> Response {
+  case int.parse(id) {
+    Error(_) -> bad_request("feed id must be an integer")
+    Ok(feed_id) ->
+      case sync.sync_feed(ctx.db, ctx.config.data_dir, feed_id) {
+        Ok(summary) -> {
+          let _ =
+            approvals.audit_record(
+              ctx.db,
+              "operator",
+              "poc.sync",
+              int.to_string(feed_id),
+              int.to_string(summary.indexed) <> " templates indexed",
+            )
+          json_ok(
+            json.object([
+              #("ok", json.bool(True)),
+              #("feed_id", json.int(summary.feed_id)),
+              #("indexed", json.int(summary.indexed)),
+              #("source", json.string(summary.source)),
+            ]),
+          )
+        }
+        Error(sync.FeedMissing) -> wisp.not_found()
+        Error(sync.FeedDisabled) -> bad_request("feed is disabled")
+        Error(sync.CheckoutFailed) ->
+          wisp.response(502)
+          |> wisp.json_body(
+            "{\"ok\":false,\"error\":\"feed checkout failed; use a local directory or reachable git URL\"}",
+          )
+        Error(sync.ReadFailed) ->
+          wisp.response(502)
+          |> wisp.json_body(
+            "{\"ok\":false,\"error\":\"template directory unreadable\"}",
+          )
+      }
+  }
+}
+
+fn request_nuclei_run(id: String, request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, nuclei_run_input_decoder()), int.parse(id) {
+      Ok(input), Ok(poc_id) -> {
+        let mode = resolve_approval_mode(ctx, input.session_id)
+        case
+          tools.request_nuclei_run(
+            ctx.db,
+            input.project_id,
+            poc_id,
+            input.target,
+            input.reason,
+            mode,
+          )
+        {
+          Ok(#(approval_row, run)) -> {
+            let _ =
+              approvals.audit_record(
+                ctx.db,
+                "operator",
+                "tool.request",
+                "run_nuclei",
+                input.target,
+              )
+            json_created(
+              json.object([
+                #("approval", approval.to_json(approval_row)),
+                #("run", tool_run_json(run)),
+              ]),
+            )
+          }
+          Error(_) -> wisp.internal_server_error()
+        }
+      }
+      Error(_), _ ->
+        bad_request("expected {project_id, target, reason?, session_id?}")
+      _, Error(_) -> bad_request("poc id must be an integer")
+    }
+  })
+}
+
+// -- MITM ---------------------------------------------------------------------
+
+fn mitm_status(ctx: Context) -> Response {
+  let status = mitm.status(ctx.mitm)
+  json_ok(
+    json.object([
+      #("service", json.string("mitm")),
+      #("running", json.bool(status.running)),
+      #("port", json.nullable(status.port, json.int)),
+      #("project_id", json.nullable(status.project_id, json.int)),
+      #("note", json.string(status.note)),
+    ]),
+  )
+}
+
+fn stop_mitm(ctx: Context) -> Response {
+  mitm.stop_proxy(ctx.mitm)
+  let _ =
+    approvals.audit_record(ctx.db, "operator", "mitm.stop", "listener", "")
+  ok_true()
+}
+
+fn start_mitm(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, mitm_start_input_decoder()) {
+      Ok(input) ->
+        case input.port >= 1024 && input.port <= 65_535 {
+          False -> bad_request("port must be 1024..65535")
+          True ->
+            case mitm.start_proxy(ctx.mitm, input.project_id, input.port) {
+              Ok(Nil) -> {
+                let _ =
+                  approvals.audit_record(
+                    ctx.db,
+                    "operator",
+                    "mitm.start",
+                    int.to_string(input.project_id),
+                    "port " <> int.to_string(input.port),
+                  )
+                json_created(json.object([#("ok", json.bool(True))]))
+              }
+              Error(mitm.AlreadyRunning) ->
+                wisp.response(409)
+                |> wisp.json_body(
+                  "{\"ok\":false,\"error\":\"MITM listener already running\"}",
+                )
+              Error(mitm.ListenerFailed) ->
+                wisp.response(502)
+                |> wisp.json_body(
+                  "{\"ok\":false,\"error\":\"listener could not bind; try another port\"}",
+                )
+            }
+        }
+      Error(_) -> bad_request("expected {project_id, port?}")
+    }
+  })
+}
+
 // -- WebFuzz + flows ---------------------------------------------------------
 
 fn fuzz_send(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, fuzz_input_decoder()) {
       Ok(input) ->
-        case fuzz.send(ctx.db, input.project_id, input.raw, input.tls) {
-          Ok(exchange) -> json_created(flow.to_json(exchange))
-          Error(fuzz.ParseError(error)) ->
-            bad_request("raw request parse failed: " <> raw_error(error))
-          Error(fuzz.Backend(_)) ->
-            wisp.response(502)
-            |> wisp.json_body(
-              "{\"ok\":false,\"error\":\"send failed (host unreachable?)\"}",
-            )
+        case
+          resolve_fuzz_route(ctx, input.egress_profile_id, input.project_id)
+        {
+          Error(message) -> bad_request(message)
+          Ok(route) ->
+            case
+              fuzz.send(
+                ctx.db,
+                input.project_id,
+                input.raw,
+                input.tls,
+                route.proxy_url,
+              )
+            {
+              Ok(exchange) ->
+                json_created(
+                  json.object([
+                    #("flow", flow.to_json(exchange)),
+                    #("egress", route.to_json),
+                  ]),
+                )
+              Error(fuzz.ParseError(error)) ->
+                bad_request("raw request parse failed: " <> raw_error(error))
+              Error(fuzz.Backend(_)) ->
+                wisp.response(502)
+                |> wisp.json_body(
+                  "{\"ok\":false,\"error\":\"send failed (host or egress route unreachable?)\"}",
+                )
+            }
         }
-      Error(_) -> bad_request("expected {raw, tls?, project_id?}")
+      Error(_) ->
+        bad_request("expected {raw, tls?, project_id?, egress_profile_id?}")
     }
   })
+}
+
+type FuzzRoute {
+  FuzzRoute(proxy_url: Option(String), to_json: json.Json)
+}
+
+fn resolve_fuzz_route(
+  ctx: Context,
+  profile_id: Option(Int),
+  project_id: Option(Int),
+) -> Result(FuzzRoute, String) {
+  case profile_id {
+    None ->
+      Ok(FuzzRoute(
+        proxy_url: None,
+        to_json: json.object([#("kind", json.string("direct"))]),
+      ))
+    Some(id) ->
+      case egress_store.get(ctx.db, id) {
+        Error(_) -> Error("egress lookup failed")
+        Ok(None) -> Error("egress profile not found")
+        Ok(Some(profile)) ->
+          case profile.enabled {
+            False -> Error("egress profile is disabled")
+            True ->
+              case project_id {
+                Some(pid) if pid != profile.project_id ->
+                  Error("egress profile belongs to a different project")
+                _ ->
+                  case
+                    egress.kind_from_string(egress.kind_to_string(profile.kind))
+                  {
+                    Ok(egress.Wireguard) | Ok(egress.Openvpn) ->
+                      Error(
+                        "VPN egress requires an external tunnel manager; connect it first or choose an HTTP/SOCKS5 profile",
+                      )
+                    _ ->
+                      Ok(FuzzRoute(
+                        proxy_url: egress.proxy_url(profile),
+                        to_json: egress.to_json(profile),
+                      ))
+                  }
+              }
+          }
+      }
+  }
 }
 
 fn list_flows(request: Request, ctx: Context) -> Response {
@@ -869,6 +1508,112 @@ fn flow_list_response(
   case rows {
     Ok(rows) -> json_ok(json.array(rows, flow.to_json))
     Error(_) -> wisp.internal_server_error()
+  }
+}
+
+// -- Egress profiles -----------------------------------------------------------
+
+fn list_egress(request: Request, ctx: Context) -> Response {
+  case param(wisp.get_query(request), "project") {
+    Some(project_id) ->
+      case int.parse(project_id) {
+        Ok(id) ->
+          case egress_store.list_by_project(ctx.db, id) {
+            Ok(rows) -> json_ok(json.array(rows, egress.to_json))
+            Error(_) -> wisp.internal_server_error()
+          }
+        Error(_) -> bad_request("project id must be an integer")
+      }
+    None -> bad_request("missing ?project= filter")
+  }
+}
+
+fn create_egress(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, egress_input_decoder()) {
+      Ok(input) ->
+        case egress.kind_from_string(input.kind) {
+          Error(_) ->
+            bad_request("kind must be direct|http|socks5|wireguard|openvpn")
+          Ok(kind) ->
+            case
+              egress_store.create(
+                ctx.db,
+                input.project_id,
+                input.name,
+                kind,
+                input.host,
+                input.port,
+                input.username,
+                input.password,
+              )
+            {
+              Ok(created) -> {
+                let _ =
+                  approvals.audit_record(
+                    ctx.db,
+                    "operator",
+                    "egress.create",
+                    input.name,
+                    egress.kind_to_string(kind),
+                  )
+                json_created(egress.to_json(created))
+              }
+              Error(_) ->
+                wisp.response(409)
+                |> wisp.json_body(
+                  "{\"ok\":false,\"error\":\"egress profile invalid or name already used\"}",
+                )
+            }
+        }
+      Error(_) ->
+        bad_request(
+          "expected {project_id, name, kind?, host?, port?, username?, password?}",
+        )
+    }
+  })
+}
+
+fn set_egress_enabled(id: String, request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, enabled_input_decoder()) {
+      Ok(enabled) ->
+        case int.parse(id) {
+          Ok(id) ->
+            case egress_store.set_enabled(ctx.db, id, enabled) {
+              Ok(Nil) -> ok_true()
+              Error(_) -> wisp.internal_server_error()
+            }
+          Error(_) -> bad_request("egress id must be an integer")
+        }
+      Error(_) -> bad_request("expected {enabled}")
+    }
+  })
+}
+
+fn enabled_input_decoder() -> decode.Decoder(Bool) {
+  use enabled <- decode.field("enabled", decode.bool)
+  decode.success(enabled)
+}
+
+fn delete_egress(id: String, ctx: Context) -> Response {
+  case int.parse(id) {
+    Ok(id) ->
+      case egress_store.delete(ctx.db, id) {
+        Ok(Nil) -> {
+          let _ =
+            approvals.audit_record(
+              ctx.db,
+              "operator",
+              "egress.delete",
+              int.to_string(id),
+              "",
+            )
+          ok_true()
+        }
+        Error(_) -> wisp.internal_server_error()
+      }
+    Error(_) -> bad_request("egress id must be an integer")
   }
 }
 
@@ -947,6 +1692,160 @@ fn osint_status(ctx: Context) -> Response {
   )
 }
 
+// -- Campaigns + devices -------------------------------------------------------
+
+fn list_campaigns(request: Request, ctx: Context) -> Response {
+  case param(wisp.get_query(request), "project") {
+    Some(project_id) ->
+      case int.parse(project_id) {
+        Ok(id) ->
+          case campaigns.list_campaigns(ctx.db, id) {
+            Ok(rows) -> json_ok(json.array(rows, campaign.campaign_to_json))
+            Error(_) -> wisp.internal_server_error()
+          }
+        Error(_) -> bad_request("project id must be an integer")
+      }
+    None -> bad_request("missing ?project= filter")
+  }
+}
+
+fn create_campaign(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, campaign_input_decoder()) {
+      Ok(input) ->
+        case
+          campaigns.create_campaign(
+            ctx.db,
+            input.project_id,
+            input.name,
+            input.objective,
+          )
+        {
+          Ok(created) -> {
+            list.each(input.targets, fn(target) {
+              let _ = campaigns.add_target(ctx.db, created.id, None, target)
+            })
+            let _ =
+              approvals.audit_record(
+                ctx.db,
+                "operator",
+                "campaign.create",
+                input.name,
+                int.to_string(list.length(input.targets)) <> " targets",
+              )
+            json_created(campaign.campaign_to_json(created))
+          }
+          Error(_) -> wisp.internal_server_error()
+        }
+      Error(_) ->
+        bad_request("expected {project_id, name, objective?, targets?}")
+    }
+  })
+}
+
+fn list_campaign_targets(id: String, ctx: Context) -> Response {
+  case int.parse(id) {
+    Error(_) -> bad_request("campaign id must be an integer")
+    Ok(campaign_id) ->
+      case campaigns.list_targets(ctx.db, campaign_id) {
+        Ok(rows) -> json_ok(json.array(rows, campaign.target_to_json))
+        Error(_) -> wisp.internal_server_error()
+      }
+  }
+}
+
+fn launch_campaign(id: String, ctx: Context) -> Response {
+  case int.parse(id) {
+    Error(_) -> bad_request("campaign id must be an integer")
+    Ok(campaign_id) ->
+      case campaigns.get_campaign(ctx.db, campaign_id) {
+        Error(_) -> wisp.internal_server_error()
+        Ok(None) -> wisp.not_found()
+        Ok(Some(found)) ->
+          case campaigns.list_targets(ctx.db, campaign_id) {
+            Error(_) -> wisp.internal_server_error()
+            Ok(targets) -> {
+              let created =
+                list.filter_map(targets, fn(target) {
+                  let prompt = found.objective <> "
+Target: " <> target.target <> "
+Campaign: " <> found.name
+                  case
+                    tasks.create_task(
+                      ctx.db,
+                      Some(found.project_id),
+                      "campaign",
+                      prompt,
+                    )
+                  {
+                    Ok(task) -> {
+                      let _ = campaigns.attach_task(ctx.db, target.id, task.id)
+                      orchestrator.send_enqueue(
+                        ctx.orchestrator,
+                        task.id,
+                        prompt,
+                      )
+                      Ok(task)
+                    }
+                    Error(_) -> Error(Nil)
+                  }
+                })
+              let _ =
+                campaigns.set_campaign_status(ctx.db, campaign_id, "running")
+              let _ =
+                approvals.audit_record(
+                  ctx.db,
+                  "operator",
+                  "campaign.launch",
+                  found.name,
+                  int.to_string(list.length(created)) <> " tasks queued",
+                )
+              json_ok(
+                json.object([
+                  #("ok", json.bool(True)),
+                  #("queued", json.int(list.length(created))),
+                  #("tasks", json.array(created, task_model.to_json)),
+                ]),
+              )
+            }
+          }
+      }
+  }
+}
+
+fn list_devices(ctx: Context) -> Response {
+  case campaigns.list_devices(ctx.db) {
+    Ok(rows) -> json_ok(json.array(rows, campaign.device_to_json))
+    Error(_) -> wisp.internal_server_error()
+  }
+}
+
+fn create_device(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, device_input_decoder()) {
+      Ok(input) ->
+        case
+          campaigns.create_device(
+            ctx.db,
+            input.project_id,
+            input.platform,
+            input.serial,
+            input.label,
+          )
+        {
+          Ok(created) -> json_created(campaign.device_to_json(created))
+          Error(_) ->
+            wisp.response(409)
+            |> wisp.json_body(
+              "{\"ok\":false,\"error\":\"device already registered or invalid\"}",
+            )
+        }
+      Error(_) ->
+        bad_request("expected {platform, serial, project_id?, label?}")
+    }
+  })
+}
+
 // -- Orchestrator + tasks -----------------------------------------------------
 
 fn orchestrator_status(ctx: Context) -> Response {
@@ -975,9 +1874,8 @@ fn create_task(request: Request, ctx: Context) -> Response {
           tasks.create_task(ctx.db, input.project_id, input.kind, input.prompt)
         {
           Ok(record) -> {
-            // The orchestrator's stub run exercises the lifecycle wiring;
-            // the agent runtime takes over in phase 6.
-            orchestrator.send_enqueue(ctx.orchestrator, input.prompt)
+            // The orchestrator persists status/result rows as it executes.
+            orchestrator.send_enqueue(ctx.orchestrator, record.id, input.prompt)
             json_created(task_model.to_json(record))
           }
           Error(_) -> wisp.internal_server_error()
@@ -988,6 +1886,58 @@ fn create_task(request: Request, ctx: Context) -> Response {
 }
 
 // -- Agent + chat -----------------------------------------------------------
+
+fn agent_settings(ctx: Context) -> Response {
+  case model_settings.list_public(ctx.db) {
+    Ok(rows) ->
+      json_ok(
+        json.array(rows, fn(row) {
+          json.object([
+            #("provider", json.string(row.0)),
+            #("endpoint", json.string(row.1)),
+            #("model", json.string(row.2)),
+            #("api_key_set", json.bool(row.3)),
+          ])
+        }),
+      )
+    Error(_) -> wisp.internal_server_error()
+  }
+}
+
+fn save_agent_settings(request: Request, ctx: Context) -> Response {
+  wisp.require_json(request, fn(body: Dynamic) {
+    case decode.run(body, model_settings_input_decoder()) {
+      Ok(input) ->
+        case input.provider {
+          "openai" | "anthropic" ->
+            case
+              model_settings.upsert(
+                ctx.db,
+                input.provider,
+                input.endpoint,
+                input.model,
+                input.api_key,
+              )
+            {
+              Ok(Nil) -> {
+                let _ =
+                  approvals.audit_record(
+                    ctx.db,
+                    "operator",
+                    "agent.settings",
+                    input.provider,
+                    input.model,
+                  )
+                ok_true()
+              }
+              Error(_) -> wisp.internal_server_error()
+            }
+          _ -> bad_request("provider must be openai|anthropic")
+        }
+      Error(_) -> bad_request("expected {provider, model, endpoint?, api_key?}")
+    }
+  })
+}
 
 fn agent_tools() -> Response {
   json_ok(json.array(agent.default_tools(), agent.tool_to_json))
@@ -1039,18 +1989,17 @@ fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
           Ok(id) ->
             case tasks.add_message(ctx.db, id, "user", content) {
               Ok(_) -> {
-                // Until the runtime is wired (phase 6) the assistant
-                // reply is an explicit stub, never a fabricated answer.
-                let _ =
-                  tasks.add_message(
-                    ctx.db,
-                    id,
-                    "assistant",
-                    "agent runtime pending (phase "
-                      <> "6"
-                      <> "); message recorded",
-                  )
-                wisp.json_response("{\"ok\":true,\"agent\":\"stub\"}", 201)
+                let reply = runtime.respond(ctx.db, id, content)
+                let _ = tasks.add_message(ctx.db, id, "assistant", reply)
+                wisp.json_response(
+                  json.to_string(
+                    json.object([
+                      #("ok", json.bool(True)),
+                      #("reply", json.string(reply)),
+                    ]),
+                  ),
+                  201,
+                )
               }
               Error(_) -> wisp.internal_server_error()
             }
@@ -1103,189 +2052,13 @@ fn raw_error(error: raw.ParseError) -> String {
 /// full UI waits for phase 2: semantic landmarks, one h1, real table
 /// headers, visible keyboard focus, a contrast-checked palette and a
 /// reduced-motion-safe stylesheet (there are no animations to suppress).
-fn console_html(config: Config) -> String {
-  let mode = approval.mode_to_string(config.default_approval_mode)
-  let console_url =
-    "http://" <> config.host <> ":" <> int.to_string(config.port)
-  "<!doctype html>
-<html lang=\"en\">
-<head>
-  <meta charset=\"utf-8\">
-  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">
-  <meta name=\"description\" content=\"Gleam Sentinel - authorized-penetration-testing agent console. JSON API live; the full web UI lands in phase 2.\">
-  <title>Sentinel Console</title>
-  <style>
-    :root {
-      --ink: #1f2933;
-      --muted: #52606d;
-      --accent: #0b5cad;
-      --surface: #ffffff;
-      --surface-alt: #f5f7fa;
-      --line: #d9e2ec;
-    }
-    * { box-sizing: border-box; }
-    html { scroll-behavior: smooth; }
-    body {
-      margin: 0;
-      font-family: system-ui, -apple-system, sans-serif;
-      line-height: 1.6;
-      color: var(--ink);
-      background: var(--surface);
-    }
-    ::selection { background: #b3d4f5; }
-    .skip-link {
-      position: absolute;
-      left: -9999px;
-      top: 0;
-      padding: 0.5rem 1rem;
-      background: var(--surface);
-      border: 2px solid var(--accent);
-    }
-    .skip-link:focus { left: 0.5rem; top: 0.5rem; z-index: 1; }
-    a { color: var(--accent); }
-    a:focus-visible {
-      outline: 3px solid var(--accent);
-      outline-offset: 2px;
-      border-radius: 2px;
-    }
-    code {
-      font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-      font-size: 0.92em;
-      background: var(--surface-alt);
-      padding: 0.1em 0.35em;
-      border-radius: 3px;
-    }
-    .site-header, main, .site-footer {
-      max-width: 70ch;
-      margin: 0 auto;
-      padding-left: 1rem;
-      padding-right: 1rem;
-    }
-    .site-header {
-      display: flex;
-      align-items: baseline;
-      flex-wrap: wrap;
-      gap: 0.5rem 1rem;
-      padding-top: 1rem;
-      padding-bottom: 1rem;
-      border-bottom: 1px solid var(--line);
-    }
-    .wordmark {
-      margin: 0;
-      font-size: 1.25rem;
-      font-weight: 700;
-      letter-spacing: -0.01em;
-    }
-    .pill {
-      margin: 0;
-      font-size: 0.85rem;
-      font-weight: 600;
-      color: var(--accent);
-      background: #e8f1fb;
-      border: 1px solid var(--line);
-      border-radius: 999px;
-      padding: 0.15rem 0.6rem;
-    }
-    h1 {
-      font-size: 2rem;
-      letter-spacing: -0.02em;
-      margin: 2rem 0 0.5rem;
-    }
-    h2 { font-size: 1.25rem; margin: 2.5rem 0 0.5rem; }
-    .lede {
-      font-size: 1.1rem;
-      color: var(--muted);
-      max-width: 65ch;
-      margin: 0 0 1rem;
-    }
-    nav ul { padding-left: 1.2rem; margin: 0.5rem 0; }
-    li { margin: 0.25rem 0; }
-    table { border-collapse: collapse; width: 100%; margin-top: 0.5rem; }
-    caption { text-align: left; color: var(--muted); padding: 0.25rem 0; }
-    th, td {
-      border: 1px solid var(--line);
-      padding: 0.45rem 0.8rem;
-      text-align: left;
-      vertical-align: top;
-    }
-    th[scope=\"row\"] { background: var(--surface-alt); font-weight: 600; }
-    .site-footer {
-      border-top: 1px solid var(--line);
-      margin-top: 2rem;
-      padding-top: 1rem;
-      padding-bottom: 2.5rem;
-      color: var(--muted);
-      font-size: 0.95rem;
-    }
-    .notice {
-      border: 1px solid var(--line);
-      background: var(--surface-alt);
-      border-radius: 6px;
-      padding: 0.75rem 1rem;
-      margin: 0;
-    }
-    @media (max-width: 40rem) {
-      h1 { font-size: 1.6rem; }
-    }
-    @media (prefers-reduced-motion: reduce) {
-      html { scroll-behavior: auto; }
-      *, *::before, *::after {
-        animation-duration: 0.01ms !important;
-        animation-iteration-count: 1 !important;
-        transition-duration: 0.01ms !important;
-      }
-    }
-  </style>
-</head>
-<body>
-  <a class=\"skip-link\" href=\"#main\">Skip to main content</a>
-  <header class=\"site-header\">
-    <p class=\"wordmark\">Sentinel</p>
-    <p class=\"pill\">v" <> wisp.escape_html(version.version) <> " · " <> wisp.escape_html(
-    version.phase,
-  ) <> " · API ready</p>
-  </header>
-  <main id=\"main\">
-    <h1>Sentinel console</h1>
-    <p class=\"lede\">An authorized-penetration-testing agent console written in Gleam on the BEAM.
-    The JSON API is live; the full web UI lands in phase 2 (see <code>docs/roadmap.md</code>).</p>
-    <nav aria-label=\"Open endpoints\">
-      <h2>Open probes</h2>
-      <ul>
-        <li><a href=\"/api/health\"><code>GET /api/health</code></a> — liveness</li>
-        <li><a href=\"/api/version\"><code>GET /api/version</code></a> — version and phase</li>
-        <li><a href=\"/api/console\"><code>GET /api/console</code></a> — this page</li>
-      </ul>
-      <p>Every other <code>/api</code> route requires
-      <code>Authorization: Bearer &lt;token&gt;</code>.</p>
-    </nav>
-    <section aria-labelledby=\"runtime-heading\">
-      <h2 id=\"runtime-heading\">Runtime</h2>
-      <table>
-        <caption>Current server configuration</caption>
-        <tbody>
-          <tr><th scope=\"row\">Console</th><td>" <> wisp.escape_html(
-    console_url,
-  ) <> "</td></tr>
-          <tr><th scope=\"row\">Version</th><td>" <> wisp.escape_html(
-    version.version,
-  ) <> " (" <> wisp.escape_html(version.phase) <> ")</td></tr>
-          <tr><th scope=\"row\">Database</th><td>" <> wisp.escape_html(
-    config.db_path,
-  ) <> "</td></tr>
-          <tr><th scope=\"row\">Default approval mode</th><td>" <> wisp.escape_html(
-    mode,
-  ) <> "</td></tr>
-        </tbody>
-      </table>
-    </section>
-  </main>
-  <footer class=\"site-footer\">
-    <p class=\"notice\"><strong>Authorized targets only.</strong> Sentinel supports penetration
-    testing of systems you have written authorization to test. Read
-    <code>docs/security.md</code> before use; report vulnerabilities in Sentinel itself via
-    <code>SECURITY.md</code>.</p>
-  </footer>
-</body>
-</html>"
+fn console_html(_config: Config) -> String {
+  // The console is a static single-page operator UI. Reading it at request
+  // time keeps local development iteration simple; the fallback preserves an
+  // accessible open probe page if the file is missing from a release layout.
+  case simplifile.read("priv/static/console.html") {
+    Ok(html) -> html
+    Error(_) ->
+      "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Sentinel Console</title></head><body><main><h1>Sentinel Console</h1><p>Console asset missing. Open probes: <a href=\"/api/health\">health</a>, <a href=\"/api/version\">version</a>, <a href=\"/api/help\">help</a>.</p><p>Authorized targets only.</p></main></body></html>"
+  }
 }

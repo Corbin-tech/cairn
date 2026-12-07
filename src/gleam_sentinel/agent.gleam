@@ -9,9 +9,10 @@
 //// - every tool execution proposed by the agent flows through the
 ////   approval store before running (see `model/approval`).
 ////
-//// Phase 6 fills in `run_step`: streaming chat completion from a
-//// configured model endpoint, ToolChoice loop, supervision of stuck
-//// sessions, and continuation of goals across restarts.
+//// The implementation now has provider clients in `agent/llm.gleam` and
+//// runtime glue in `agent/runtime.gleam`. Model-native tool calls,
+//// streaming, stuck-session supervision, and restart continuation remain
+//// roadmap items documented in docs/roadmap.md.
 
 import gleam/json
 
@@ -83,14 +84,12 @@ pub fn default_tools() -> List(ToolSpec) {
   ]
 }
 
-/// One agent turn. With the runtime unwired every session answers with
-/// this error, which the API translates into a transparent
-/// "agent runtime pending" response rather than a fake answer.
+/// One model-contract turn. The web runtime does not use this scaffold
+/// helper; provider-backed responses are produced by `agent/runtime.gleam`.
 pub fn run_step(
   messages: List(ChatMessage),
 ) -> Result(ChatMessage, AgentError) {
-  // accept messages now so the conversation API is stable when the
-  // model runtime arrives in phase 6.
+  // Kept as the original typed seam for the future model-native tool loop.
   let _ = messages
   Error(RuntimeNotConfigured)
 }

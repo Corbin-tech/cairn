@@ -4,6 +4,10 @@
 import gleam/dynamic/decode
 import gleam/option.{type Option}
 
+pub type CredentialsInput {
+  CredentialsInput(username: String, password: String)
+}
+
 pub type AssetInput {
   AssetInput(
     project_id: Int,
@@ -35,7 +39,73 @@ pub type ApprovalInput {
 }
 
 pub type FuzzInput {
-  FuzzInput(raw: String, tls: Bool, project_id: Option(Int))
+  FuzzInput(
+    raw: String,
+    tls: Bool,
+    project_id: Option(Int),
+    egress_profile_id: Option(Int),
+  )
+}
+
+pub type RunCommandInput {
+  RunCommandInput(
+    project_id: Int,
+    session_id: Option(Int),
+    command: String,
+    reason: String,
+  )
+}
+
+pub type EgressInput {
+  EgressInput(
+    project_id: Int,
+    name: String,
+    kind: String,
+    host: String,
+    port: Option(Int),
+    username: String,
+    password: String,
+  )
+}
+
+pub type NucleiRunInput {
+  NucleiRunInput(
+    project_id: Int,
+    session_id: Option(Int),
+    target: String,
+    reason: String,
+  )
+}
+
+pub type CampaignInput {
+  CampaignInput(
+    project_id: Int,
+    name: String,
+    objective: String,
+    targets: List(String),
+  )
+}
+
+pub type DeviceInput {
+  DeviceInput(
+    project_id: Option(Int),
+    platform: String,
+    serial: String,
+    label: String,
+  )
+}
+
+pub type MitmStartInput {
+  MitmStartInput(project_id: Int, port: Int)
+}
+
+pub type ModelSettingsInput {
+  ModelSettingsInput(
+    provider: String,
+    endpoint: String,
+    model: String,
+    api_key: String,
+  )
 }
 
 pub type OsintRepoInput {
@@ -134,7 +204,12 @@ pub fn fuzz_input_decoder() -> decode.Decoder(FuzzInput) {
     option.None,
     decode.optional(decode.int),
   )
-  decode.success(FuzzInput(raw:, tls:, project_id:))
+  use egress_profile_id <- decode.optional_field(
+    "egress_profile_id",
+    option.None,
+    decode.optional(decode.int),
+  )
+  decode.success(FuzzInput(raw:, tls:, project_id:, egress_profile_id:))
 }
 
 pub fn osint_repo_input_decoder() -> decode.Decoder(OsintRepoInput) {
@@ -184,4 +259,95 @@ pub fn evidence_input_decoder() -> decode.Decoder(EvidenceInput) {
 pub fn session_mode_input_decoder() -> decode.Decoder(String) {
   use mode <- decode.field("mode", decode.string)
   decode.success(mode)
+}
+
+pub fn credentials_input_decoder() -> decode.Decoder(CredentialsInput) {
+  use username <- decode.field("username", decode.string)
+  use password <- decode.field("password", decode.string)
+  decode.success(CredentialsInput(username:, password:))
+}
+
+pub fn run_command_input_decoder() -> decode.Decoder(RunCommandInput) {
+  use project_id <- decode.field("project_id", decode.int)
+  use session_id <- decode.optional_field(
+    "session_id",
+    option.None,
+    decode.optional(decode.int),
+  )
+  use command <- decode.field("command", decode.string)
+  use reason <- decode.optional_field("reason", "", decode.string)
+  decode.success(RunCommandInput(project_id:, session_id:, command:, reason:))
+}
+
+pub fn egress_input_decoder() -> decode.Decoder(EgressInput) {
+  use project_id <- decode.field("project_id", decode.int)
+  use name <- decode.field("name", decode.string)
+  use kind <- decode.optional_field("kind", "http", decode.string)
+  use host <- decode.optional_field("host", "", decode.string)
+  use port <- decode.optional_field(
+    "port",
+    option.None,
+    decode.optional(decode.int),
+  )
+  use username <- decode.optional_field("username", "", decode.string)
+  use password <- decode.optional_field("password", "", decode.string)
+  decode.success(EgressInput(
+    project_id:,
+    name:,
+    kind:,
+    host:,
+    port:,
+    username:,
+    password:,
+  ))
+}
+
+pub fn nuclei_run_input_decoder() -> decode.Decoder(NucleiRunInput) {
+  use project_id <- decode.field("project_id", decode.int)
+  use session_id <- decode.optional_field(
+    "session_id",
+    option.None,
+    decode.optional(decode.int),
+  )
+  use target <- decode.field("target", decode.string)
+  use reason <- decode.optional_field("reason", "", decode.string)
+  decode.success(NucleiRunInput(project_id:, session_id:, target:, reason:))
+}
+
+pub fn campaign_input_decoder() -> decode.Decoder(CampaignInput) {
+  use project_id <- decode.field("project_id", decode.int)
+  use name <- decode.field("name", decode.string)
+  use objective <- decode.optional_field("objective", "", decode.string)
+  use targets <- decode.optional_field(
+    "targets",
+    [],
+    decode.list(decode.string),
+  )
+  decode.success(CampaignInput(project_id:, name:, objective:, targets:))
+}
+
+pub fn device_input_decoder() -> decode.Decoder(DeviceInput) {
+  use project_id <- decode.optional_field(
+    "project_id",
+    option.None,
+    decode.optional(decode.int),
+  )
+  use platform <- decode.field("platform", decode.string)
+  use serial <- decode.field("serial", decode.string)
+  use label <- decode.optional_field("label", "", decode.string)
+  decode.success(DeviceInput(project_id:, platform:, serial:, label:))
+}
+
+pub fn model_settings_input_decoder() -> decode.Decoder(ModelSettingsInput) {
+  use provider <- decode.field("provider", decode.string)
+  use endpoint <- decode.optional_field("endpoint", "", decode.string)
+  use model <- decode.field("model", decode.string)
+  use api_key <- decode.optional_field("api_key", "", decode.string)
+  decode.success(ModelSettingsInput(provider:, endpoint:, model:, api_key:))
+}
+
+pub fn mitm_start_input_decoder() -> decode.Decoder(MitmStartInput) {
+  use project_id <- decode.field("project_id", decode.int)
+  use port <- decode.optional_field("port", 8080, decode.int)
+  decode.success(MitmStartInput(project_id:, port:))
 }

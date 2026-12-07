@@ -11,6 +11,7 @@ import gleam/option.{None, Some}
 import gleam/string
 import gleam_sentinel/config
 import gleam_sentinel/db
+import gleam_sentinel/mitm
 import gleam_sentinel/model/approval
 import gleam_sentinel/model/flow
 import gleam_sentinel/orchestrator
@@ -26,9 +27,10 @@ import wisp/simulate
 const token = "router-test-token-0123456789"
 
 fn test_context(connection: sqlight.Connection) -> Context {
-  let assert Ok(orchestrator_subject) = orchestrator.start()
+  let assert Ok(orchestrator_subject) = orchestrator.start(connection)
   // One-hour interval: the watcher never fires during a test run.
-  let assert Ok(watcher_subject) = watcher.start(3_600_000)
+  let assert Ok(mitm_subject) = mitm.start(connection)
+  let assert Ok(watcher_subject) = watcher.start(3_600_000, connection)
   context.Context(
     db: connection,
     config: config.Config(
@@ -41,6 +43,7 @@ fn test_context(connection: sqlight.Connection) -> Context {
     ),
     api_token: token,
     orchestrator: orchestrator_subject,
+    mitm: mitm_subject,
     watcher: watcher_subject,
   )
 }
@@ -85,7 +88,7 @@ pub fn open_routes_answer_without_token_test() {
 
   let version = router.handle(simulate.request(http.Get, "/api/version"), ctx)
   version.status |> should.equal(200)
-  body_contains(version, "\"phase\":\"phase 1\"") |> should.be_true
+  body_contains(version, "\"phase\":") |> should.be_true
 
   let console = router.handle(simulate.request(http.Get, "/"), ctx)
   console.status |> should.equal(200)

@@ -45,6 +45,30 @@ pub fn list_tasks(
   )
 }
 
+pub fn set_task_result(
+  connection: sqlight.Connection,
+  id: Int,
+  status: task.TaskStatus,
+  result: String,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "update tasks set status = ?, result = ?, updated_at = datetime('now')
+       where id = ?",
+      on: connection,
+      with: [
+        sqlight.text(task.status_to_string(status)),
+        sqlight.text(result),
+        sqlight.int(id),
+      ],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
 pub fn set_task_status(
   connection: sqlight.Connection,
   id: Int,

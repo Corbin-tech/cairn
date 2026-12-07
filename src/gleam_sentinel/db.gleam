@@ -180,6 +180,112 @@ pub const migrations = [
     where tags not like '[%';
     ",
   ),
+  #(
+    3,
+    "
+    -- Phase 2: console operators. Passwords are PBKDF2-HMAC-SHA256
+    -- digests encoded as salt_hex:iterations:digest_hex.
+    create table if not exists users (
+      id integer primary key autoincrement,
+      username text not null unique collate nocase,
+      password_hash text not null,
+      created_at text not null default (datetime('now'))
+    );
+
+    create table if not exists console_sessions (
+      token text primary key,
+      user_id integer not null references users(id) on delete cascade,
+      created_at text not null default (datetime('now')),
+      expires_at text not null
+    );
+    create index if not exists console_sessions_user on console_sessions(user_id);
+
+    -- Phase 7: side-effecting tool executions remain tied to the approval
+    -- that authorised them. Decision handlers execute approved rows once.
+    create table if not exists tool_runs (
+      id integer primary key autoincrement,
+      approval_id integer not null references approvals(id) on delete cascade,
+      project_id integer references projects(id) on delete cascade,
+      tool text not null,
+      input_json text not null default '{}',
+      status text not null default 'pending',
+      output text,
+      created_at text not null default (datetime('now')),
+      completed_at text
+    );
+    create index if not exists tool_runs_approval on tool_runs(approval_id);
+    create index if not exists tool_runs_project on tool_runs(project_id);
+
+    -- Phase 4: project-scoped egress routes.
+    create table if not exists egress_profiles (
+      id integer primary key autoincrement,
+      project_id integer not null references projects(id) on delete cascade,
+      name text not null,
+      kind text not null,
+      host text not null default '',
+      port integer,
+      username text not null default '',
+      password text not null default '',
+      enabled integer not null default 1,
+      created_at text not null default (datetime('now')),
+      unique(project_id, name)
+    );
+    create index if not exists egress_project on egress_profiles(project_id);
+
+    -- Phase 8: campaigns fan tasks out over target rows while sharing the
+    -- project's asset pool.
+    create table if not exists campaigns (
+      id integer primary key autoincrement,
+      project_id integer not null references projects(id) on delete cascade,
+      name text not null,
+      objective text not null default '',
+      status text not null default 'draft',
+      created_at text not null default (datetime('now'))
+    );
+
+    create table if not exists campaign_targets (
+      id integer primary key autoincrement,
+      campaign_id integer not null references campaigns(id) on delete cascade,
+      asset_id integer references assets(id) on delete set null,
+      target text not null,
+      status text not null default 'queued',
+      task_id integer references tasks(id) on delete set null,
+      created_at text not null default (datetime('now'))
+    );
+    create index if not exists campaign_targets_campaign on campaign_targets(campaign_id);
+
+    -- Phase 8: optional mobile device bridges. Commands are never run
+    -- directly from these rows; they are templates for approval-gated tools.
+    create table if not exists devices (
+      id integer primary key autoincrement,
+      project_id integer references projects(id) on delete cascade,
+      platform text not null,
+      serial text not null,
+      label text not null default '',
+      status text not null default 'available',
+      created_at text not null default (datetime('now')),
+      unique(platform, serial)
+    );
+
+    -- Phase 6: provider settings live in the engagement database, never in
+    -- the repository. API keys are write-only over the API.
+    create table if not exists model_settings (
+      id integer primary key autoincrement,
+      provider text not null unique,
+      endpoint text not null default '',
+      model text not null default '',
+      api_key text not null default '',
+      updated_at text not null default (datetime('now'))
+    );
+    ",
+  ),
+  #(
+    4,
+    "
+    -- POC catalog rows are keyed upstream template id so sync is idempotent.
+    create unique index if not exists pocs_template_unique on pocs(template_id);
+    ",
+  ),
 ]
 
 /// Open (creating if needed) the database and bring its schema up to date.
