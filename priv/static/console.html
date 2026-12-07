@@ -144,7 +144,17 @@ async function refreshIntel(){try{$('feedsList').innerHTML=(await api('/api/poc-
 window.syncFeed=async id=>{const j=await api('/api/poc-feeds/'+id+'/sync',{method:'POST'});say('indexed '+j.indexed+' templates');searchPocs()};
 $('addWatch').onclick=async()=>{await api('/api/osint/repos',{method:'POST',body:JSON.stringify({repo:$('osintRepo').value,branch:$('osintBranch').value})});refreshIntel()};
 $('createCampaign').onclick=async()=>{try{const pid=$('campaignProject').value||selectedProject;await api('/api/campaigns',{method:'POST',body:JSON.stringify({project_id:+pid,name:$('campaignName').value,objective:$('campaignObjective').value,targets:$('campaignTargets').value.split('\n').map(x=>x.trim()).filter(Boolean)})});await refreshCampaigns()}catch(e){say(e.message,true)}};
-async function refreshCampaigns(){const pid=$('campaignProject').value||selectedProject;if(!pid)return;rows($('campaignsBody'),await api('/api/campaigns?project='+pid),c=>`<tr><td>${c.id}</td><td>${esc(c.name)}</td><td>${esc(c.status)}</td><td>${c.status==='draft'?`<button class="btn small secondary" onclick="launchCampaign(${c.id})">launch</button>`:''}</td></tr>`)}
+let currentCampaignProject='',campaignRefreshId=0;
+function campaignProjectId(){return String($('campaignProject').value||selectedProject||'')}
+async function refreshCampaigns(){
+  const pid=campaignProjectId(),requestId=++campaignRefreshId;
+  if(pid!==currentCampaignProject||!pid)rows($('campaignsBody'),[],()=> '');
+  currentCampaignProject=pid;
+  if(!pid)return;
+  const items=await api('/api/campaigns?project='+pid);
+  if(requestId!==campaignRefreshId||pid!==campaignProjectId())return;
+  rows($('campaignsBody'),items,c=>`<tr><td>${c.id}</td><td>${esc(c.name)}</td><td>${esc(c.status)}</td><td>${c.status==='draft'?`<button class="btn small secondary" onclick="launchCampaign(${c.id})">launch</button>`:''}</td></tr>`)
+}
 $('campaignProject').onchange=async()=>{try{await refreshCampaigns()}catch(e){say(e.message,true)}};
 window.launchCampaign=async id=>{try{const j=await api('/api/campaigns/'+id+'/launch',{method:'POST'});await refreshCampaigns();say('queued '+j.queued+' campaign tasks')}catch(e){say(e.message,true)}};
 let savedLlmSettings=[];

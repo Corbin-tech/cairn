@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import vm from 'node:vm';
 
 const source = readFileSync(new URL('../priv/static/console.html', import.meta.url), 'utf8');
+const campaignSource = source.slice(source.indexOf("$('createCampaign').onclick"), source.indexOf('let savedLlmSettings='));
 
 function handlers(pattern, api) {
   const elements = new Map();
@@ -17,7 +18,8 @@ function handlers(pattern, api) {
     say: (...notice) => notices.push(notice),
     rows: (element, data, render) => { element.innerHTML = data.map(render).join(''); },
   });
-  vm.runInContext(source.split('\n').filter(line => pattern.test(line)).join('\n'), context);
+  const script = typeof pattern === 'string' ? pattern : source.split('\n').filter(line => pattern.test(line)).join('\n');
+  vm.runInContext(script, context);
   return { $, context, notices };
 }
 
@@ -33,7 +35,7 @@ test('launch refreshes the list, hides non-draft actions, and shows API errors',
     status = 'running';
     return { queued: 1 };
   };
-  const { $, context, notices } = handlers(/^(async function refreshCampaigns|window\.launchCampaign)/, api);
+  const { $, context, notices } = handlers(campaignSource, api);
   await vm.runInContext('refreshCampaigns()', context);
   assert.match($('campaignsBody').innerHTML, /launchCampaign\(1\)/);
   await context.window.launchCampaign(1);
@@ -43,6 +45,27 @@ test('launch refreshes the list, hides non-draft actions, and shows API errors',
   assert.deepEqual(notices.at(-1), ['queued 1 campaign tasks']);
   await context.window.launchCampaign(2);
   assert.deepEqual(notices.at(-1), ['campaign is already running', true]);
+});
+
+test('clearing the campaign project removes old launch actions and ignores a late response', async () => {
+  let reply;
+  const draft = [{ id: 1, name: 'Plan', status: 'draft' }];
+  const { $, context } = handlers(campaignSource, () => reply);
+  context.selectedProject = null;
+  $('campaignProject').value = '1';
+  reply = Promise.resolve(draft);
+  await $('campaignProject').onchange();
+  assert.match($('campaignsBody').innerHTML, /launchCampaign\(1\)/);
+
+  let finish;
+  reply = new Promise(resolve => { finish = resolve; });
+  const pending = $('campaignProject').onchange();
+  $('campaignProject').value = '';
+  await $('campaignProject').onchange();
+  assert.doesNotMatch($('campaignsBody').innerHTML, /launchCampaign/);
+  finish(draft);
+  await pending;
+  assert.doesNotMatch($('campaignsBody').innerHTML, /launchCampaign/);
 });
 
 test('the egress form reports the backend rejection for an incomplete proxy', async () => {
