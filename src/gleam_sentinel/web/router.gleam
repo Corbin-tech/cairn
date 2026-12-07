@@ -16,6 +16,7 @@ import gleam/json
 import gleam/list
 import gleam/option.{type Option, None, Some}
 import gleam/result
+import gleam/string
 import gleam_sentinel/agent
 import gleam_sentinel/agent/runtime
 import gleam_sentinel/config.{type Config}
@@ -689,18 +690,22 @@ fn create_asset(request: Request, ctx: Context) -> Response {
       Ok(input) ->
         case asset.kind_from_string(input.kind) {
           Ok(kind) ->
-            case
-              assets.create(
-                ctx.db,
-                input.project_id,
-                kind,
-                input.value,
-                input.tags,
-                input.notes,
-              )
-            {
-              Ok(created) -> json_created(asset.to_json(created))
-              Error(_) -> wisp.internal_server_error()
+            case string.trim(input.value) == "" {
+              True -> bad_request("asset value is required")
+              False ->
+                case
+                  assets.create(
+                    ctx.db,
+                    input.project_id,
+                    kind,
+                    input.value,
+                    input.tags,
+                    input.notes,
+                  )
+                {
+                  Ok(created) -> json_created(asset.to_json(created))
+                  Error(_) -> wisp.internal_server_error()
+                }
             }
           Error(_) -> bad_request("kind must be domain|ip|service|url")
         }
