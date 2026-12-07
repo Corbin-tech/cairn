@@ -103,60 +103,24 @@ pub fn request_nuclei_run(
         ),
       ]),
     )
-  transact(connection, fn() {
-    use approval_row <- result.try(approvals.create(
-      connection,
-      Some(project_id),
-      command,
-      reason,
-      mode,
-    ))
-    use run <- result.try(tool_runs.create(
-      connection,
-      approval_row.id,
-      Some(project_id),
-      "run_nuclei",
-      input,
-    ))
-    Ok(#(approval_row, run))
-  })
-}
-
-fn sql_exec(
-  connection: sqlight.Connection,
-  statement: String,
-) -> Result(Nil, sqlight.Error) {
-  case
-    sqlight.query(
-      statement,
-      on: connection,
-      with: [],
-      expecting: decode.success(Nil),
-    )
-  {
-    Ok(_) -> Ok(Nil)
-    Error(error) -> Error(error)
-  }
-}
-
-fn transact(
-  connection: sqlight.Connection,
-  work: fn() -> Result(a, sqlight.Error),
-) -> Result(a, sqlight.Error) {
-  use Nil <- result.try(sql_exec(connection, "begin immediate"))
-  case work() {
-    Ok(value) ->
-      case sql_exec(connection, "commit") {
-        Ok(Nil) -> Ok(value)
-        Error(error) -> {
-          let _ = sql_exec(connection, "rollback")
-          Error(error)
-        }
-      }
-    Error(error) -> {
-      let _ = sql_exec(connection, "rollback")
-      Error(error)
-    }
+  use approval_row <- result.try(approvals.create_preparing(
+    connection,
+    Some(project_id),
+    command,
+    reason,
+    mode,
+  ))
+  use run <- result.try(tool_runs.create(
+    connection,
+    approval_row.id,
+    Some(project_id),
+    "run_nuclei",
+    input,
+  ))
+  use Nil <- result.try(approvals.mark_ready(connection, approval_row.id))
+  case approvals.get(connection, approval_row.id) {
+    Ok(Some(ready)) -> Ok(#(ready, run))
+    _ -> Error(sql.unexpected("prepared approval could not be read back"))
   }
 }
 
