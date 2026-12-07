@@ -79,7 +79,15 @@ fn checkout(
         _ -> Error(CheckoutFailed)
       }
     True -> {
-      let root = data_dir <> "/poc-feeds/f" <> int.to_string(feed_id)
+      let absolute_data_dir = case string.starts_with(data_dir, "/") {
+        True -> data_dir
+        False ->
+          case simplifile.current_directory() {
+            Ok(cwd) -> cwd <> "/" <> data_dir
+            Error(_) -> data_dir
+          }
+      }
+      let root = absolute_data_dir <> "/poc-feeds/f" <> int.to_string(feed_id)
       let _ = simplifile.create_directory_all(root)
       let checkout = root <> "/repo"
       let command = case simplifile.is_directory(checkout <> "/.git") {
