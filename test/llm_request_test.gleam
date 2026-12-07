@@ -29,4 +29,14 @@ pub fn output_cap_uses_the_compatible_field_only_test() {
   fields_for("") |> should.equal(Ok(#(None, Some(1024))))
   fields_for("https://API.OPENAI.COM:443/v1/chat/completions")
   |> should.equal(Ok(#(None, Some(1024))))
+  fields_for("https://resource.openai.azure.com/openai/v1/chat/completions")
+  |> should.equal(Ok(#(None, Some(1024))))
+  fields_for(
+    "https://resource.services.ai.azure.com/openai/v1/chat/completions",
+  )
+  |> should.equal(Ok(#(None, Some(1024))))
+  fields_for(
+    "https://resource.openai.azure.com.example.invalid/v1/chat/completions",
+  )
+  |> should.equal(Ok(#(Some(1024), None)))
 }

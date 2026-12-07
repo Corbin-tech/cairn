@@ -132,8 +132,17 @@ pub fn openai_request_body(
   let output_limit_field = case
     model_settings.endpoint_origin(settings.provider, settings.endpoint)
   {
-    Ok("https://api.openai.com:443") -> "max_completion_tokens"
-    _ -> "max_tokens"
+    Ok(origin) -> {
+      let modern =
+        origin == "https://api.openai.com:443"
+        || string.ends_with(origin, ".openai.azure.com:443")
+        || string.ends_with(origin, ".services.ai.azure.com:443")
+      case modern {
+        True -> "max_completion_tokens"
+        False -> "max_tokens"
+      }
+    }
+    Error(_) -> "max_tokens"
   }
   json.object([
     #("model", json.string(settings.model)),
