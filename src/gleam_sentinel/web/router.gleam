@@ -406,37 +406,45 @@ fn auth_bootstrap(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, credentials_input_decoder()) {
       Ok(input) ->
-        case users.count(ctx.db) {
-          Ok(0) ->
-            case users.create(ctx.db, input.username, input.password) {
-              Ok(created) -> {
-                let _ = users.prune_expired(ctx.db)
-                case users.create_session(ctx.db, created.id) {
-                  Ok(token) -> {
-                    let _ =
-                      approvals.audit_record(
-                        ctx.db,
-                        created.username,
-                        "auth.bootstrap",
-                        created.username,
-                        "first console user",
-                      )
-                    json_created(auth_session_json(created, token))
-                  }
-                  Error(_) -> wisp.internal_server_error()
-                }
-              }
-              Error(_) ->
-                bad_request(
-                  "username must be 2-80 chars; password at least 12 chars",
-                )
-            }
-          Ok(_) ->
-            wisp.response(409)
+        case auth.authorised(request, ctx.api_token) {
+          False ->
+            wisp.response(401)
             |> wisp.json_body(
-              "{\"ok\":false,\"error\":\"bootstrap already completed\"}",
+              "{\"ok\":false,\"error\":\"bootstrap requires the machine bearer token\"}",
             )
-          Error(_) -> wisp.internal_server_error()
+          True ->
+            case users.count(ctx.db) {
+              Ok(0) ->
+                case users.create(ctx.db, input.username, input.password) {
+                  Ok(created) -> {
+                    let _ = users.prune_expired(ctx.db)
+                    case users.create_session(ctx.db, created.id) {
+                      Ok(token) -> {
+                        let _ =
+                          approvals.audit_record(
+                            ctx.db,
+                            created.username,
+                            "auth.bootstrap",
+                            created.username,
+                            "first console user",
+                          )
+                        json_created(auth_session_json(created, token))
+                      }
+                      Error(_) -> wisp.internal_server_error()
+                    }
+                  }
+                  Error(_) ->
+                    bad_request(
+                      "username must be 2-80 chars; password at least 12 chars",
+                    )
+                }
+              Ok(_) ->
+                wisp.response(409)
+                |> wisp.json_body(
+                  "{\"ok\":false,\"error\":\"bootstrap already completed\"}",
+                )
+              Error(_) -> wisp.internal_server_error()
+            }
         }
       Error(_) -> bad_request("expected {username, password}")
     }
