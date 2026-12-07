@@ -403,15 +403,27 @@ fn render_response_text(
   headers: List(#(String, String)),
   body: String,
 ) -> String {
-  let header_text =
+  let filtered =
     headers
+    |> list.filter(fn(pair) {
+      let name = string.lowercase(pair.0)
+      name != "content-length"
+      && name != "transfer-encoding"
+      && name != "connection"
+    })
     |> list.map(fn(pair) { pair.0 <> ": " <> pair.1 })
     |> string.join("\r\n")
+  let header_lines = case filtered {
+    "" -> ""
+    _ -> filtered <> "\r\n"
+  }
   "HTTP/1.1 "
   <> int.to_string(status)
   <> "\r\n"
-  <> header_text
-  <> "\r\n\r\n"
+  <> header_lines
+  <> "content-length: "
+  <> int.to_string(bit_array.byte_size(bit_array.from_string(body)))
+  <> "\r\nconnection: close\r\n\r\n"
   <> body
 }
 
