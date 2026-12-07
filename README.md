@@ -103,8 +103,6 @@ Screenshots captured from a local demo instance seeded exclusively with `example
 
 ![`GET /api/projects` without a token returns 401](docs/screenshots/api-401.png)
 
-The console placeholder is already a semantic, accessible page — `lang`, landmarks, skip link, one `h1`, scoped table headers, visible `:focus-visible` rings, ≥ 4.5:1 text contrast and a `prefers-reduced-motion`-safe stylesheet — and the impeccable detector (`detect --json`) reports no anti-patterns on the served HTML.
-
 ## Repository layout
 
 ```text
