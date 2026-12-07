@@ -44,3 +44,15 @@ test('launch refreshes the list, hides non-draft actions, and shows API errors',
   await context.window.launchCampaign(2);
   assert.deepEqual(notices.at(-1), ['campaign is already running', true]);
 });
+
+test('the egress form reports the backend rejection for an incomplete proxy', async () => {
+  const message = 'egress profile invalid or name already used';
+  const { $, notices } = handlers(/^\$\('addEgress'\)/, async (path, options) => {
+    assert.equal(path, '/api/egress');
+    assert.equal(JSON.parse(options.body).port, null);
+    throw new Error(message);
+  });
+  $('egressKind').value = 'http';
+  await $('addEgress').onclick();
+  assert.deepEqual(notices, [[message, true]]);
+});
