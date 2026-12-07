@@ -41,6 +41,55 @@ pub fn create(
   }
 }
 
+/// Create an approval that is not yet actionable. Tool-bound requests use
+/// this while their run row is being attached; `mark_ready` moves it to
+/// pending only after the pair exists, without wrapping unrelated writes
+/// on the shared connection in a transaction.
+pub fn create_preparing(
+  connection: sqlight.Connection,
+  project_id: Option(Int),
+  command: String,
+  reason: String,
+  mode: approval.Mode,
+) -> Result(approval.Approval, sqlight.Error) {
+  case
+    sqlight.query(
+      "insert into approvals (project_id, command, reason, mode, status)
+       values (?, ?, ?, ?, 'preparing')
+       returning id, project_id, command, reason, mode, status, decided_at, created_at",
+      on: connection,
+      with: [
+        sqlight.nullable(sqlight.int, project_id),
+        sqlight.text(command),
+        sqlight.text(reason),
+        sqlight.text(approval.mode_to_string(mode)),
+      ],
+      expecting: approval.decoder(),
+    )
+  {
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted approval could not be read back"))
+    Error(error) -> Error(error)
+  }
+}
+
+pub fn mark_ready(
+  connection: sqlight.Connection,
+  id: Int,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "update approvals set status = 'pending' where id = ? and status = 'preparing'",
+      on: connection,
+      with: [sqlight.int(id)],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
 pub fn get(
   connection: sqlight.Connection,
   id: Int,

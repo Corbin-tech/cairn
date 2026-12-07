@@ -23,6 +23,7 @@ pub type Mode {
 }
 
 pub type Status {
+  Preparing
   Pending
   Approved
   Denied
@@ -65,6 +66,7 @@ pub fn mode_from_string(value: String) -> Result(Mode, Nil) {
 
 pub fn status_to_string(status: Status) -> String {
   case status {
+    Preparing -> "preparing"
     Pending -> "pending"
     Approved -> "approved"
     Denied -> "denied"
@@ -73,6 +75,7 @@ pub fn status_to_string(status: Status) -> String {
 
 pub fn status_from_string(value: String) -> Result(Status, Nil) {
   case value {
+    "preparing" -> Ok(Preparing)
     "pending" -> Ok(Pending)
     "approved" -> Ok(Approved)
     "denied" -> Ok(Denied)
@@ -86,7 +89,7 @@ pub fn decide(status: Status, verdict: Verdict) -> Result(Status, Nil) {
   case status, verdict {
     Pending, Approve -> Ok(Approved)
     Pending, Deny -> Ok(Denied)
-    Approved, _ | Denied, _ -> Error(Nil)
+    Preparing, _ | Approved, _ | Denied, _ -> Error(Nil)
   }
 }
 
