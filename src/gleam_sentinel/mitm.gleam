@@ -202,7 +202,7 @@ fn forward_request(
   conn: Connection(Nil),
 ) -> glisten.Next(BitArray, glisten.Message(Nil)) {
   case proxy_authorised(db, wire, machine_token) {
-    False -> close_with(conn, 407, "proxy authorization required")
+    False -> close_proxy_auth_required(conn)
     True ->
       case string.lowercase(wire) |> string.starts_with("connect ") {
         True ->
@@ -481,6 +481,20 @@ fn render_closing_response(
     "" -> base <> extra <> "\r\n" <> body
     _ -> base <> headers <> "\r\n" <> extra <> "\r\n" <> body
   }
+}
+
+fn close_proxy_auth_required(
+  conn: Connection(Nil),
+) -> glisten.Next(BitArray, glisten.Message(Nil)) {
+  let body = "proxy authorization required\n"
+  let response =
+    render_closing_response(
+      407,
+      [#("proxy-authenticate", "Bearer realm=\"sentinel-mitm\"")],
+      body,
+    )
+  let _ = glisten.send(conn, bytes_tree.from_string(response))
+  glisten.stop()
 }
 
 fn close_with(
