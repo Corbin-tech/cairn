@@ -57,17 +57,21 @@ pub fn decoder() -> decode.Decoder(EgressProfile) {
   use id <- decode.field(0, decode.int)
   use project_id <- decode.field(1, decode.int)
   use name <- decode.field(2, decode.string)
-  use kind_s <- decode.field(3, decode.string)
+  use kind <- decode.field(
+    3,
+    decode.then(decode.string, fn(value) {
+      case kind_from_string(value) {
+        Ok(kind) -> decode.success(kind)
+        Error(_) -> decode.failure(Direct, "supported egress kind")
+      }
+    }),
+  )
   use host <- decode.field(4, decode.string)
   use port <- decode.field(5, decode.optional(decode.int))
   use username <- decode.field(6, decode.string)
   use password <- decode.field(7, decode.string)
   use enabled <- decode.field(8, sqlight.decode_bool())
   use created_at <- decode.field(9, decode.string)
-  let kind = case kind_from_string(kind_s) {
-    Ok(kind) -> kind
-    Error(_) -> Direct
-  }
   decode.success(EgressProfile(
     id:,
     project_id:,

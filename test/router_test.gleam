@@ -143,6 +143,32 @@ pub fn invalid_legacy_egress_profile_is_rejected_before_send_test() {
   |> should.be_true
 }
 
+pub fn unknown_stored_egress_kind_is_not_read_as_direct_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(project) = projects.create(connection, "Egress", "")
+  let assert Ok(Nil) =
+    sqlight.exec(
+      "insert into egress_profiles (id, project_id, name, kind)
+      values (1, 1, 'Unknown', 'unrecognized')",
+      on: connection,
+    )
+  let result =
+    simulate.request(http.Post, "/api/fuzz/send")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("raw", json.string("not a raw request")),
+        #("egress_profile_id", json.int(1)),
+        #("project_id", json.int(project.id)),
+      ]),
+    )
+    |> router.handle(ctx)
+  result.status |> should.equal(400)
+  body_contains(result, "egress lookup failed") |> should.be_true
+}
+
 pub fn unauthenticated_api_returns_401_test() {
   use connection <- sqlight.with_connection(":memory:")
   let assert Ok(Nil) = db.migrate(connection)
