@@ -8,6 +8,7 @@
 
 import gleam/bit_array
 import gleam/bytes_tree
+import gleam/crypto
 import gleam/erlang/process.{type Pid, type Subject}
 import gleam/http
 import gleam/int
@@ -20,6 +21,7 @@ import gleam_sentinel/fuzz
 import gleam_sentinel/http/raw
 import gleam_sentinel/model/flow
 import gleam_sentinel/store/flows
+import gleam_sentinel/store/users
 import glisten.{type Connection, Packet}
 import sqlight
 
@@ -54,14 +56,16 @@ type State {
     port: Option(Int),
     project_id: Option(Int),
     listener: Option(Pid),
+    machine_token: String,
   )
 }
 
 pub fn start(
   connection: sqlight.Connection,
+  machine_token: String,
 ) -> Result(Subject(Message), actor.StartError) {
   let started =
-    actor.new(State(connection, False, None, None, None))
+    actor.new(State(connection, False, None, None, None, machine_token))
     |> actor.on_message(handle_message)
     |> actor.start
   case started {
@@ -105,7 +109,7 @@ fn handle_message(
           actor.continue(state)
         }
         False ->
-          case start_listener(state.db, project_id, port) {
+          case start_listener(state.db, project_id, port, state.machine_token) {
             Ok(pid) -> {
               process.send(reply_with, Ok(Nil))
               actor.continue(
@@ -140,11 +144,18 @@ fn start_listener(
   db: sqlight.Connection,
   project_id: Int,
   port: Int,
+  machine_token: String,
 ) -> Result(Pid, actor.StartError) {
   glisten.new(fn(_conn) { #(<<>>, None) }, fn(buffer, message, conn) {
     case message {
       Packet(packet) ->
-        handle_packet(db, project_id, bit_array.concat([buffer, packet]), conn)
+        handle_packet(
+          db,
+          project_id,
+          machine_token,
+          bit_array.concat([buffer, packet]),
+          conn,
+        )
       _ -> glisten.continue(buffer)
     }
   })
@@ -155,6 +166,7 @@ fn start_listener(
 fn handle_packet(
   db: sqlight.Connection,
   project_id: Int,
+  machine_token: String,
   buffer: BitArray,
   conn: Connection(Nil),
 ) -> glisten.Next(BitArray, glisten.Message(Nil)) {
@@ -163,7 +175,7 @@ fn handle_packet(
     Ok(text) ->
       case request_complete(text) {
         False -> glisten.continue(buffer)
-        True -> forward_request(db, project_id, text, conn)
+        True -> forward_request(db, project_id, machine_token, text, conn)
       }
   }
 }
@@ -197,48 +209,107 @@ fn content_length(head: String) -> Int {
 fn forward_request(
   db: sqlight.Connection,
   project_id: Int,
+  machine_token: String,
   wire: String,
   conn: Connection(Nil),
 ) -> glisten.Next(BitArray, glisten.Message(Nil)) {
-  case string.lowercase(wire) |> string.starts_with("connect ") {
-    True -> close_with(conn, 501, "CONNECT/TLS interception is not implemented")
-    False ->
-      case normalize_proxy_request(wire) {
-        Error(reason) -> close_with(conn, 400, reason)
-        Ok(origin_form) ->
-          case raw.parse_request(origin_form) {
-            Error(_) ->
-              close_with(conn, 400, "could not parse explicit-proxy request")
-            Ok(request) ->
-              case fuzz.send_request_via(request, None) {
-                Error(_) -> close_with(conn, 502, "upstream request failed")
-                Ok(response) -> {
-                  let request_raw = raw.render_request(request)
-                  let response_raw =
-                    render_closing_response(
-                      response.status,
-                      response.headers,
-                      response.body,
-                    )
-                  let _ =
-                    flows.record(
-                      db,
-                      Some(project_id),
-                      flow.Mitm,
-                      http.method_to_string(request.method),
-                      raw.url(request),
-                      Some(response.status),
-                      request_raw,
-                      Some(response_raw),
-                    )
-                  let _ =
-                    glisten.send(conn, bytes_tree.from_string(response_raw))
-                  glisten.stop()
-                }
+  case proxy_authorised(db, wire, machine_token) {
+    False -> close_with(conn, 407, "proxy authorization required")
+    True ->
+      case string.lowercase(wire) |> string.starts_with("connect ") {
+        True ->
+          close_with(conn, 501, "CONNECT/TLS interception is not implemented")
+        False ->
+          case normalize_proxy_request(wire) {
+            Error(reason) -> close_with(conn, 400, reason)
+            Ok(origin_form) ->
+              case raw.parse_request(origin_form) {
+                Error(_) ->
+                  close_with(
+                    conn,
+                    400,
+                    "could not parse explicit-proxy request",
+                  )
+                Ok(request) ->
+                  case fuzz.send_request_via(request, None) {
+                    Error(_) -> close_with(conn, 502, "upstream request failed")
+                    Ok(response) -> {
+                      let request_raw = raw.render_request(request)
+                      let response_raw =
+                        render_closing_response(
+                          response.status,
+                          response.headers,
+                          response.body,
+                        )
+                      let _ =
+                        flows.record(
+                          db,
+                          Some(project_id),
+                          flow.Mitm,
+                          http.method_to_string(request.method),
+                          raw.url(request),
+                          Some(response.status),
+                          request_raw,
+                          Some(response_raw),
+                        )
+                      let _ =
+                        glisten.send(conn, bytes_tree.from_string(response_raw))
+                      glisten.stop()
+                    }
+                  }
               }
           }
       }
   }
+}
+
+fn proxy_authorised(
+  db: sqlight.Connection,
+  wire: String,
+  machine_token: String,
+) -> Bool {
+  case proxy_bearer(wire) {
+    Error(_) -> False
+    Ok(token) -> {
+      let machine =
+        crypto.secure_compare(
+          bit_array.from_string(token),
+          bit_array.from_string(machine_token),
+        )
+      case machine {
+        True -> True
+        False ->
+          case users.valid_session(db, token) {
+            Ok(valid) -> valid
+            Error(_) -> False
+          }
+      }
+    }
+  }
+}
+
+fn proxy_bearer(wire: String) -> Result(String, Nil) {
+  wire
+  |> string.replace("\r\n", "\n")
+  |> string.split("\n")
+  |> list.find_map(fn(line) {
+    case string.split_once(line, ":") {
+      Error(_) -> Error(Nil)
+      Ok(#(name, value)) ->
+        case string.lowercase(string.trim(name)) == "proxy-authorization" {
+          False -> Error(Nil)
+          True ->
+            case string.split_once(string.trim(value), " ") {
+              Ok(#(scheme, token)) ->
+                case string.lowercase(scheme) {
+                  "bearer" -> Ok(string.trim(token))
+                  _ -> Error(Nil)
+                }
+              Error(_) -> Error(Nil)
+            }
+        }
+    }
+  })
 }
 
 fn normalize_proxy_request(text: String) -> Result(String, String) {
@@ -254,6 +325,10 @@ fn normalize_proxy_request(text: String) -> Result(String, String) {
             |> string.split("\n")
             |> list.filter(fn(header) {
               !string.starts_with(string.lowercase(header), "proxy-connection:")
+              && !string.starts_with(
+                string.lowercase(header),
+                "proxy-authorization:",
+              )
             })
             |> string.join("\n")
           Ok(method <> " " <> target <> " " <> version <> "\n" <> filtered)

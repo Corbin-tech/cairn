@@ -60,7 +60,7 @@ Keep the console loopback-only unless you have independently secured the deploym
 | Approvals | Implemented; one-way decisions, session/default modes resolved server-side |
 | Approval-gated command execution | Implemented; executes once in `data/workspaces/p<project>` |
 | WebFuzz | Implemented through hackney; optional HTTP/SOCKS5 egress profile |
-| MITM | **Partial:** plaintext HTTP explicit proxy with flow capture; CONNECT/TLS interception returns 501 |
+| MITM | **Partial:** authenticated plaintext HTTP explicit proxy with flow capture; CONNECT/TLS interception returns 501 |
 | Egress | HTTP/SOCKS5 proxy profiles implemented; WireGuard/OpenVPN require an external tunnel manager |
 | POC library | Local/git feed sync, metadata indexing, approval-gated Nuclei execution, JSONL finding import |
 | OSINT | GitHub commit polling with security-keyword hints |

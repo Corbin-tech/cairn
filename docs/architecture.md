@@ -53,7 +53,7 @@ Migrations append `(version, ddl)` in `db.gleam`; existing migrations are never 
 - HTTP requests are request-scoped and quick.
 - The orchestrator synchronously executes a task inside its actor and persists `running` → `completed|failed` plus result text.
 - The OSINT watcher self-schedules with `process.send_after` and records only unseen commit SHAs.
-- The MITM listener uses a glisten acceptor pool. Each plaintext HTTP connection is forwarded once, recorded as a flow, answered, and closed. CONNECT is explicitly rejected with 501.
+- The MITM listener uses a glisten acceptor pool. Each authenticated plaintext HTTP connection is forwarded once, recorded as a flow, answered, and closed. CONNECT is explicitly rejected with 501.
 
 The actors are currently started directly in `app.serve` rather than beneath a richer supervision tree; that remains roadmap work.
 

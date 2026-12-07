@@ -25,7 +25,7 @@ This conservative behaviour is deliberate: failure must close, never open.
 
 ## Network exposure notes
 
-- The MITM listener binds through glisten's default loopback interface and handles plaintext HTTP explicit-proxy requests only.
+- The MITM listener binds through glisten's default loopback interface and handles plaintext HTTP explicit-proxy requests only. Every proxied request must carry `Proxy-Authorization: Bearer <machine token>` (or a valid operator session token); unauthorized traffic receives 407 and is not forwarded or captured.
 - HTTP/SOCKS5 egress applies to WebFuzz requests. VPN kinds are placeholders for externally managed tunnels.
 - GitHub OSINT polling and LLM provider calls are outbound operator-configured traffic; use an egress/network policy appropriate to the engagement.
 

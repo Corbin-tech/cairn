@@ -29,7 +29,7 @@ const token = "router-test-token-0123456789"
 fn test_context(connection: sqlight.Connection) -> Context {
   let assert Ok(orchestrator_subject) = orchestrator.start(connection)
   // One-hour interval: the watcher never fires during a test run.
-  let assert Ok(mitm_subject) = mitm.start(connection)
+  let assert Ok(mitm_subject) = mitm.start(connection, token)
   let assert Ok(watcher_subject) = watcher.start(3_600_000, connection)
   context.Context(
     db: connection,

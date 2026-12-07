@@ -35,11 +35,6 @@ pub fn serve(config: Config) -> Nil {
     }
   }
 
-  let assert Ok(orchestrator_subject) = orchestrator.start(connection)
-  let assert Ok(mitm_subject) = mitm.start(connection)
-  let assert Ok(watcher_subject) =
-    watcher.start(config.osint_poll_ms, connection)
-
   let api_token = case auth.ensure_token(config.data_dir) {
     Ok(token) -> token
     Error(auth.TokenUnavailable) -> {
@@ -50,6 +45,11 @@ pub fn serve(config: Config) -> Nil {
       panic as "api token unavailable"
     }
   }
+
+  let assert Ok(orchestrator_subject) = orchestrator.start(connection)
+  let assert Ok(mitm_subject) = mitm.start(connection, api_token)
+  let assert Ok(watcher_subject) =
+    watcher.start(config.osint_poll_ms, connection)
 
   let ctx =
     Context(
