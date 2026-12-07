@@ -10,6 +10,7 @@
 import gleam/erlang/process.{type Subject}
 import gleam/option.{None, Some}
 import gleam/otp/actor
+import gleam/result
 import gleam_sentinel/agent.{ChatMessage, System, User}
 import gleam_sentinel/agent/llm
 import gleam_sentinel/model/task
@@ -19,7 +20,7 @@ import sqlight
 
 pub type Message {
   /// Queue a persisted task for execution.
-  Enqueue(task_id: Int, prompt: String)
+  Enqueue(task_id: Int)
   /// Ask for a snapshot of the queue.
   GetSnapshot(reply_with: Subject(Snapshot))
 }
@@ -51,8 +52,8 @@ fn handle_message(
   message: Message,
 ) -> actor.Next(State, Message) {
   case message {
-    Enqueue(task_id, prompt) -> {
-      case execute(state.db, task_id, prompt) {
+    Enqueue(task_id) -> {
+      case execute(state.db, task_id) {
         Ok(_) ->
           actor.continue(
             State(..state, runs: state.runs + 1, completed: state.completed + 1),
@@ -80,18 +81,20 @@ fn handle_message(
 fn execute(
   connection: sqlight.Connection,
   task_id: Int,
-  prompt: String,
 ) -> Result(Nil, String) {
-  let _ = tasks.set_task_status(connection, task_id, task.Running)
+  use queued <- result.try(
+    tasks.claim_task(connection, task_id)
+    |> result.replace_error("task is not queued"),
+  )
   let result = case model_settings.active(connection) {
     Ok(Some(settings)) ->
       case
-        llm.complete(settings, [
+        llm.complete(connection, settings, [
           ChatMessage(
             System,
             "You are Sentinel's orchestrator for authorized security testing. Answer the operator's task accurately. Do not claim target-side actions were performed; those require approval-gated tools.",
           ),
-          ChatMessage(User, prompt),
+          ChatMessage(User, queued.prompt),
         ])
       {
         Ok(text) -> Ok(text)
@@ -121,17 +124,19 @@ pub fn snapshot(orchestrator: Subject(Message)) -> Snapshot {
 }
 
 /// Fire-and-forget enqueue used by the tasks API.
-pub fn send_enqueue(
-  orchestrator: Subject(Message),
-  task_id: Int,
-  prompt: String,
-) -> Nil {
-  process.send(orchestrator, Enqueue(task_id, prompt))
+pub fn send_enqueue(orchestrator: Subject(Message), task_id: Int) -> Nil {
+  process.send(orchestrator, Enqueue(task_id))
 }
 
 fn describe_llm_error(error: llm.LlmError) -> String {
   case error {
     llm.NotConfigured -> "not configured"
+    llm.InvalidEndpoint -> "provider endpoint is invalid"
+    llm.BudgetExceeded -> "provider usage limit reached; no request sent"
+    llm.BudgetUnavailable ->
+      "provider usage limit could not be checked; no request sent"
+    llm.InputTooLarge ->
+      "provider input exceeds the size limit; no request sent"
     llm.EmptyApiKey -> "API key is empty"
     llm.InvalidResponse -> "provider response could not be decoded"
     llm.HttpFailed(reason) -> reason

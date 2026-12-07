@@ -12,6 +12,9 @@
 
 import gleam/dynamic/decode
 import gleam/list
+import gleam/result
+import gleam_sentinel/store/sql
+import simplifile
 import sqlight
 
 /// All (version, DDL) pairs applied in order on startup.
@@ -286,6 +289,82 @@ pub const migrations = [
     create unique index if not exists pocs_template_unique on pocs(template_id);
     ",
   ),
+  #(
+    5,
+    "
+    with recursive repair(id, rest, tags) as (
+      select id, replace(substr(tags, 3, length(tags) - 4), '\",\"', ',') || ',', '[]'
+        from assets where json_valid(tags) = 0 and substr(tags, 1, 2) = '[\"'
+          and substr(tags, -2) = '\"]'
+      union all
+      select id, substr(rest, instr(rest, ',') + 1),
+             json_insert(tags, '$[#]', substr(rest, 1, instr(rest, ',') - 1))
+        from repair where rest <> ''
+    )
+    update assets set tags = (select repair.tags from repair where repair.id = assets.id and rest = '')
+      where id in (select id from repair where rest = '');
+
+    update findings set asset_id = null
+      where asset_id is not null and not exists (
+        select 1 from assets where id = findings.asset_id and project_id = findings.project_id
+      );
+    create trigger findings_asset_project_on_insert before insert on findings
+    when new.asset_id is not null and not exists (
+      select 1 from assets where id = new.asset_id and project_id = new.project_id
+    ) begin
+      select raise(abort, 'finding asset must belong to its project');
+    end;
+    create trigger findings_asset_project_on_update before update of asset_id, project_id on findings
+    when new.asset_id is not null and not exists (
+      select 1 from assets where id = new.asset_id and project_id = new.project_id
+    ) begin
+      select raise(abort, 'finding asset must belong to its project');
+    end;
+
+    create trigger approval_decision_audit after update of status on approvals
+    when old.status = 'pending' and new.status in ('approved', 'denied') begin
+      insert into audit_log (actor, action, subject, detail)
+        values ('operator', 'approval.' || new.status, 'approvals/' || new.id, new.command);
+      update tool_runs set status = 'denied', output = 'approval denied before execution',
+        completed_at = datetime('now')
+        where new.status = 'denied' and approval_id = new.id and status = 'pending';
+    end;
+    ",
+  ),
+  #(
+    6,
+    "
+    alter table tasks add column campaign_target_id integer references campaign_targets(id) on delete cascade;
+    create unique index campaign_task_target on tasks(campaign_target_id);
+
+    create trigger campaign_queue_targets after update of status on campaigns
+    when old.status = 'draft' and new.status = 'running' begin
+      insert into tasks (project_id, kind, prompt, campaign_target_id)
+        select new.project_id, 'campaign',
+               new.objective || char(10) || 'Target: ' || target || char(10) || 'Campaign: ' || new.name, id
+          from campaign_targets where campaign_id = new.id and task_id is null;
+      update campaign_targets
+        set task_id = (select id from tasks where tasks.campaign_target_id = campaign_targets.id)
+        where campaign_id = new.id and task_id is null;
+    end;
+    ",
+  ),
+  #(
+    7,
+    "
+    alter table model_settings add column origin text;
+    update model_settings set api_key = '';
+
+    create table llm_requests (
+      id integer primary key,
+      requested_at integer not null default (unixepoch())
+    );
+    create index llm_requests_at on llm_requests(requested_at);
+    create trigger llm_prune_requests after insert on llm_requests begin
+      delete from llm_requests where requested_at <= new.requested_at - 86400;
+    end;
+    ",
+  ),
 ]
 
 /// Open (creating if needed) the database and bring its schema up to date.
@@ -293,10 +372,24 @@ pub fn open(path: String) -> Result(sqlight.Connection, sqlight.Error) {
   case sqlight.open(path) {
     Error(error) -> Error(error)
     Ok(connection) ->
-      case migrate(connection) {
+      case secure_database(path) |> result.try(fn(_) { migrate(connection) }) {
         Ok(_) -> Ok(connection)
-        Error(error) -> Error(error)
+        Error(error) -> {
+          let _ = sqlight.close(connection)
+          Error(error)
+        }
       }
+  }
+}
+
+fn secure_database(path: String) -> Result(Nil, sqlight.Error) {
+  case path {
+    ":memory:" -> Ok(Nil)
+    _ ->
+      simplifile.set_permissions_octal(path, 0o600)
+      |> result.replace_error(sql.unexpected(
+        "could not restrict database file permissions",
+      ))
   }
 }
 
@@ -331,27 +424,75 @@ fn apply_migrations(
 ) -> Result(Nil, sqlight.Error) {
   case pending {
     [] -> Ok(Nil)
-    [#(version, ddl), ..rest] ->
-      case is_applied(connection, version) {
-        Error(error) -> Error(error)
-        Ok(True) -> apply_migrations(connection, rest)
-        Ok(False) ->
-          case sqlight.exec(ddl, on: connection) {
-            Error(error) -> Error(error)
-            Ok(_) ->
-              case
-                sqlight.query(
-                  "insert or ignore into schema_migrations (version) values (?)",
-                  on: connection,
-                  with: [sqlight.int(version)],
-                  expecting: count_decoder(),
-                )
-              {
-                Ok(_) -> apply_migrations(connection, rest)
-                Error(error) -> Error(error)
-              }
-          }
+    [#(version, ddl), ..rest] -> {
+      use Nil <- result.try(apply_migration(connection, version, ddl))
+      apply_migrations(connection, rest)
+    }
+  }
+}
+
+fn apply_migration(
+  connection: sqlight.Connection,
+  version: Int,
+  ddl: String,
+) -> Result(Nil, sqlight.Error) {
+  use Nil <- result.try(sqlight.exec("begin immediate", on: connection))
+  let applied = {
+    use done <- result.try(is_applied(connection, version))
+    case done {
+      True -> Ok(Nil)
+      False -> {
+        use Nil <- result.try(prepare_migration(connection, version))
+        use Nil <- result.try(sqlight.exec(ddl, on: connection))
+        sqlight.query(
+          "insert into schema_migrations (version) values (?)",
+          on: connection,
+          with: [sqlight.int(version)],
+          expecting: sql.nil_decoder(),
+        )
+        |> result.map(fn(_) { Nil })
       }
+    }
+  }
+  case result.try(applied, fn(_) { sqlight.exec("commit", on: connection) }) {
+    Ok(Nil) -> Ok(Nil)
+    Error(error) -> {
+      let _ = sqlight.exec("rollback", on: connection)
+      Error(error)
+    }
+  }
+}
+
+fn prepare_migration(
+  connection: sqlight.Connection,
+  version: Int,
+) -> Result(Nil, sqlight.Error) {
+  case version {
+    // Prepare legacy CSV before the immutable v2 conversion runs.
+    2 ->
+      sqlight.exec(
+        "with recursive parsed(id, rest, tags) as (
+          select id, case when tags = '' then '' else tags || ',' end, '[]'
+            from assets where case when json_valid(tags) then json_type(tags) <> 'array' else 1 end
+          union all
+          select id, substr(rest, instr(rest, ',') + 1),
+                 json_insert(tags, '$[#]', substr(rest, 1, instr(rest, ',') - 1))
+            from parsed where rest <> ''
+        )
+        update assets set tags = (select parsed.tags from parsed where parsed.id = assets.id and rest = '')
+          where id in (select id from parsed where rest = '');",
+        on: connection,
+      )
+    // Keep the newest row for each upstream ID; retain older rows for recovery.
+    4 ->
+      sqlight.exec(
+        "create table if not exists poc_duplicates_archive as select * from pocs where 0;
+         insert into poc_duplicates_archive select * from pocs
+           where id not in (select max(id) from pocs group by template_id);
+         delete from pocs where id not in (select max(id) from pocs group by template_id);",
+        on: connection,
+      )
+    _ -> Ok(Nil)
   }
 }
 

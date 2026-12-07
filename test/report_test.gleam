@@ -6,6 +6,7 @@ import gleam_sentinel/db
 import gleam_sentinel/model/asset
 import gleam_sentinel/model/finding
 import gleam_sentinel/report
+import gleam_sentinel/store/approvals
 import gleam_sentinel/store/assets
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/projects
@@ -71,4 +72,20 @@ pub fn markdown_missing_project_test() {
   let assert Ok(Nil) = db.migrate(connection)
   report.markdown(connection, 999)
   |> should.equal(Error(report.ProjectMissing))
+}
+
+pub fn project_report_does_not_include_global_audit_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let assert Ok(project) = projects.create(connection, "Alpha", "")
+  let assert Ok(Nil) =
+    approvals.audit_record(
+      connection,
+      "operator",
+      "project.create",
+      "Beta secret subject",
+      "",
+    )
+  let assert Ok(markdown) = report.markdown(connection, project.id)
+  string.contains(markdown, "Beta secret subject") |> should.be_false
 }

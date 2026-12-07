@@ -7,7 +7,7 @@
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
 import gleam_sentinel/model/task
-import gleam_sentinel/store/sql.{nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{int_decoder, nil_decoder, unexpected}
 import sqlight
 
 pub fn create_task(
@@ -18,17 +18,19 @@ pub fn create_task(
 ) -> Result(task.Task, sqlight.Error) {
   case
     sqlight.query(
-      "insert into tasks (project_id, kind, prompt) values (?, ?, ?)",
+      "insert into tasks (project_id, kind, prompt) values (?, ?, ?)
+       returning id, project_id, kind, prompt, status, result, created_at",
       on: connection,
       with: [
         sqlight.nullable(sqlight.int, project_id),
         sqlight.text(kind),
         sqlight.text(prompt),
       ],
-      expecting: nil_decoder(),
+      expecting: task.decoder(),
     )
   {
-    Ok(_) -> fetch_last_task(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -54,57 +56,38 @@ pub fn set_task_result(
   case
     sqlight.query(
       "update tasks set status = ?, result = ?, updated_at = datetime('now')
-       where id = ?",
+       where id = ? and status = 'running' returning id",
       on: connection,
       with: [
         sqlight.text(task.status_to_string(status)),
         sqlight.text(result),
         sqlight.int(id),
       ],
-      expecting: nil_decoder(),
+      expecting: int_decoder(),
     )
   {
-    Ok(_) -> Ok(Nil)
+    Ok([_]) -> Ok(Nil)
+    Ok(_) -> Error(unexpected("task is not running"))
     Error(error) -> Error(error)
   }
 }
 
-pub fn set_task_status(
+pub fn claim_task(
   connection: sqlight.Connection,
   id: Int,
-  status: task.TaskStatus,
-) -> Result(Nil, sqlight.Error) {
-  case
-    sqlight.query(
-      "update tasks set status = ?, updated_at = datetime('now')
-       where id = ?",
-      on: connection,
-      with: [
-        sqlight.text(task.status_to_string(status)),
-        sqlight.int(id),
-      ],
-      expecting: nil_decoder(),
-    )
-  {
-    Ok(_) -> Ok(Nil)
-    Error(error) -> Error(error)
-  }
-}
-
-fn fetch_last_task(
-  connection: sqlight.Connection,
 ) -> Result(task.Task, sqlight.Error) {
   case
     sqlight.query(
-      "select id, project_id, kind, prompt, status, result, created_at
-       from tasks where id = last_insert_rowid()",
+      "update tasks set status = 'running', updated_at = datetime('now')
+     where id = ? and status = 'queued'
+     returning id, project_id, kind, prompt, status, result, created_at",
       on: connection,
-      with: [],
+      with: [sqlight.int(id)],
       expecting: task.decoder(),
     )
   {
-    Ok([found]) -> Ok(found)
-    Ok(_) -> Error(unexpected("inserted task could not be read back"))
+    Ok([task]) -> Ok(task)
+    Ok(_) -> Error(unexpected("task is not queued"))
     Error(error) -> Error(error)
   }
 }
@@ -191,28 +174,18 @@ pub fn create_session(
 ) -> Result(Int, sqlight.Error) {
   case
     sqlight.query(
-      "insert into chat_sessions (project_id, title) values (?, ?)",
+      "insert into chat_sessions (project_id, title) values (?, ?)
+       returning id",
       on: connection,
       with: [
         sqlight.nullable(sqlight.int, project_id),
         sqlight.text(title),
       ],
-      expecting: nil_decoder(),
+      expecting: int_decoder(),
     )
   {
-    Ok(_) ->
-      case
-        sqlight.query(
-          "select last_insert_rowid()",
-          on: connection,
-          with: [],
-          expecting: int_decoder(),
-        )
-      {
-        Ok([id]) -> Ok(id)
-        Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-        Error(error) -> Error(error)
-      }
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -225,30 +198,19 @@ pub fn add_message(
 ) -> Result(ChatMessage, sqlight.Error) {
   case
     sqlight.query(
-      "insert into chat_messages (session_id, role, content) values (?, ?, ?)",
+      "insert into chat_messages (session_id, role, content) values (?, ?, ?)
+       returning id, session_id, role, content, created_at",
       on: connection,
       with: [
         sqlight.int(session_id),
         sqlight.text(role),
         sqlight.text(content),
       ],
-      expecting: nil_decoder(),
+      expecting: message_decoder(),
     )
   {
-    Ok(_) ->
-      case
-        sqlight.query(
-          "select id, session_id, role, content, created_at
-           from chat_messages where id = last_insert_rowid()",
-          on: connection,
-          with: [],
-          expecting: message_decoder(),
-        )
-      {
-        Ok([found]) -> Ok(found)
-        Ok(_) -> Error(unexpected("inserted message could not be read back"))
-        Error(error) -> Error(error)
-      }
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -258,10 +220,28 @@ pub fn list_messages(
   session_id: Int,
 ) -> Result(List(ChatMessage), sqlight.Error) {
   sqlight.query(
-    "select id, session_id, role, content, created_at
-     from chat_messages where session_id = ? order by id asc limit 500",
+    "select id, session_id, role, content, created_at from (
+       select id, session_id, role, content, created_at
+       from chat_messages where session_id = ? order by id desc limit 500
+     ) order by id asc",
     on: connection,
     with: [sqlight.int(session_id)],
+    expecting: message_decoder(),
+  )
+}
+
+pub fn recent_messages_through(
+  connection: sqlight.Connection,
+  session_id: Int,
+  message_id: Int,
+) -> Result(List(ChatMessage), sqlight.Error) {
+  sqlight.query(
+    "select id, session_id, role, content, created_at from (
+       select id, session_id, role, content, created_at from chat_messages
+       where session_id = ? and id <= ? order by id desc limit 50
+     ) order by id asc",
+    on: connection,
+    with: [sqlight.int(session_id), sqlight.int(message_id)],
     expecting: message_decoder(),
   )
 }
@@ -273,9 +253,4 @@ fn message_decoder() -> decode.Decoder(ChatMessage) {
   use content <- decode.field(3, decode.string)
   use created_at <- decode.field(4, decode.string)
   decode.success(ChatMessage(id:, session_id:, role:, content:, created_at:))
-}
-
-fn int_decoder() -> decode.Decoder(Int) {
-  use id <- decode.field(0, decode.int)
-  decode.success(id)
 }

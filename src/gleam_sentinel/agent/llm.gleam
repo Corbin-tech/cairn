@@ -16,54 +16,109 @@ import gleam_sentinel/agent.{
   type ChatMessage, type Role, Assistant, System, Tool, User,
 }
 import gleam_sentinel/store/model_settings.{type ModelSettings}
+import sqlight
 
 pub type LlmError {
   NotConfigured
   HttpFailed(reason: String)
   InvalidResponse
   EmptyApiKey
+  InvalidEndpoint
+  BudgetExceeded
+  BudgetUnavailable
+  InputTooLarge
 }
 
 type HackneyResponse =
   Result(#(Int, List(#(String, String)), BitArray), String)
 
-@external(erlang, "sentinel_http_ffi", "request")
+@external(erlang, "sentinel_http_ffi", "provider_request")
 fn ffi_request(
-  method: String,
   url: String,
   headers: List(#(String, String)),
   body: String,
-  proxy_url: String,
 ) -> HackneyResponse
 
+pub const max_user_bytes = 8192
+
+const max_input_bytes = 32_768
+
+const max_output_tokens = 1024
+
+pub fn recent_context(messages: List(ChatMessage)) -> List(ChatMessage) {
+  take_context(list.reverse(messages), max_input_bytes - 2048, [])
+}
+
+fn take_context(
+  newest_first: List(ChatMessage),
+  remaining: Int,
+  acc: List(ChatMessage),
+) -> List(ChatMessage) {
+  case newest_first {
+    [] -> acc
+    [message, ..rest] -> {
+      let size = string.byte_size(message.content) + 32
+      case size <= remaining {
+        True -> take_context(rest, remaining - size, [message, ..acc])
+        False -> acc
+      }
+    }
+  }
+}
+
 pub fn complete(
+  connection: sqlight.Connection,
   settings: ModelSettings,
   messages: List(ChatMessage),
 ) -> Result(String, LlmError) {
-  case settings.api_key {
+  use Nil <- result.try(case settings.api_key {
     "" -> Error(EmptyApiKey)
-    _ ->
-      case settings.provider {
-        "anthropic" -> anthropic(settings, messages)
-        _ -> openai_compatible(settings, messages)
+    key ->
+      case model_settings.valid_key(key) {
+        True -> Ok(Nil)
+        False -> Error(EmptyApiKey)
       }
+  })
+  use _ <- result.try(
+    model_settings.endpoint_origin(settings.provider, settings.endpoint)
+    |> result.replace_error(InvalidEndpoint),
+  )
+  let size =
+    list.fold(messages, 0, fn(sum, message) {
+      sum + string.byte_size(message.content) + 32
+    })
+  use Nil <- result.try(
+    case size <= max_input_bytes && string.byte_size(settings.model) <= 256 {
+      True -> Ok(Nil)
+      False -> Error(InputTooLarge)
+    },
+  )
+  use Nil <- result.try(case model_settings.reserve_request(connection) {
+    Ok(True) -> Ok(Nil)
+    Ok(False) -> Error(BudgetExceeded)
+    Error(_) -> Error(BudgetUnavailable)
+  })
+  case settings.provider {
+    "anthropic" -> anthropic(settings, messages)
+    _ -> openai_compatible(settings, messages)
   }
+  |> result.map(fn(text) {
+    string.replace(text, settings.api_key, "[redacted]")
+  })
 }
 
 fn openai_compatible(
   settings: ModelSettings,
   messages: List(ChatMessage),
 ) -> Result(String, LlmError) {
-  let endpoint = case settings.endpoint {
-    "" -> "https://api.openai.com/v1/chat/completions"
-    value -> value
-  }
+  let endpoint =
+    model_settings.endpoint_url(settings.provider, settings.endpoint)
   let payload =
     json.to_string(
       json.object([
         #("model", json.string(settings.model)),
         #("messages", json.array(messages, message_json)),
-        #("temperature", json.float(0.2)),
+        #("max_completion_tokens", json.int(max_output_tokens)),
       ]),
     )
   let headers = [
@@ -81,18 +136,17 @@ fn anthropic(
   settings: ModelSettings,
   messages: List(ChatMessage),
 ) -> Result(String, LlmError) {
-  let endpoint = case settings.endpoint {
-    "" -> "https://api.anthropic.com/v1/messages"
-    value -> value
-  }
+  let endpoint =
+    model_settings.endpoint_url(settings.provider, settings.endpoint)
   let system = system_prompt(messages)
   let conversation =
     list.filter(messages, fn(message) { message.role != System })
+    |> list.drop_while(fn(message) { message.role != User })
   let payload =
     json.to_string(
       json.object([
         #("model", json.string(settings.model)),
-        #("max_tokens", json.int(1600)),
+        #("max_tokens", json.int(max_output_tokens)),
         #("system", json.string(system)),
         #("messages", json.array(conversation, message_json)),
       ]),
@@ -115,8 +169,8 @@ fn post(
   payload: String,
 ) -> Result(String, LlmError) {
   use #(status, _, body_bits) <- result.try(
-    ffi_request("POST", endpoint, headers, payload, "")
-    |> result.map_error(HttpFailed),
+    ffi_request(endpoint, headers, payload)
+    |> result.replace_error(HttpFailed("provider request failed")),
   )
   use body <- result.try(case bit_array.to_string(body_bits) {
     Ok(body) -> Ok(body)
@@ -124,13 +178,7 @@ fn post(
   })
   case status >= 200 && status < 300 {
     True -> Ok(body)
-    False ->
-      Error(HttpFailed(
-        "provider status "
-        <> int.to_string(status)
-        <> ": "
-        <> string.slice(body, 0, 300),
-      ))
+    False -> Error(HttpFailed("provider status " <> int.to_string(status)))
   }
 }
 

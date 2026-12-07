@@ -6,7 +6,7 @@
 
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
-import gleam_sentinel/store/sql.{int_decoder, nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{int_decoder, unexpected}
 import sqlight
 
 pub type Evidence {
@@ -37,7 +37,8 @@ pub fn add(
     sqlight.query(
       "insert into finding_evidence
          (finding_id, name, stored_as, sha256, byte_size, content_type)
-       values (?, ?, ?, ?, ?, ?)",
+       values (?, ?, ?, ?, ?, ?)
+       returning id, finding_id, name, stored_as, sha256, byte_size, content_type, created_at",
       on: connection,
       with: [
         sqlight.int(finding_id),
@@ -47,10 +48,11 @@ pub fn add(
         sqlight.int(byte_size),
         sqlight.text(content_type),
       ],
-      expecting: nil_decoder(),
+      expecting: decoder(),
     )
   {
-    Ok(_) -> fetch_last(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -130,27 +132,4 @@ pub fn decoder() -> decode.Decoder(Evidence) {
     content_type:,
     created_at:,
   ))
-}
-
-fn fetch_last(
-  connection: sqlight.Connection,
-) -> Result(Evidence, sqlight.Error) {
-  case
-    sqlight.query(
-      "select last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: int_decoder(),
-    )
-  {
-    Ok([id]) ->
-      case get(connection, id) {
-        Ok(Some(found)) -> Ok(found)
-        Ok(None) ->
-          Error(unexpected("inserted evidence could not be read back"))
-        Error(error) -> Error(error)
-      }
-    Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-    Error(error) -> Error(error)
-  }
 }

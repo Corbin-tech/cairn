@@ -5,6 +5,7 @@ import gleam/dynamic/decode
 import gleam/int
 import gleam/json
 import gleam/option.{type Option, None, Some}
+import gleam/string
 import gleam/uri
 import sqlight
 
@@ -85,11 +86,36 @@ pub fn decoder() -> decode.Decoder(EgressProfile) {
 /// managed outside hackney and therefore have no URL here.
 pub fn proxy_url(profile: EgressProfile) -> Option(String) {
   case profile.kind, profile.host, profile.port {
-    HttpProxy, host, Some(port) if host != "" ->
-      Some(proxy_url_with_scheme("http", profile, host, port))
-    Socks5, host, Some(port) if host != "" ->
-      Some(proxy_url_with_scheme("socks5", profile, host, port))
+    HttpProxy, host, Some(port) ->
+      case valid_address(host, Some(port)) {
+        True -> Some(proxy_url_with_scheme("http", profile, host, port))
+        False -> None
+      }
+    Socks5, host, Some(port) ->
+      case valid_address(host, Some(port)) {
+        True -> Some(proxy_url_with_scheme("socks5", profile, host, port))
+        False -> None
+      }
     _, _, _ -> None
+  }
+}
+
+pub fn valid_address(host: String, port: Option(Int)) -> Bool {
+  case port {
+    Some(port) if port > 0 && port <= 65_535 ->
+      case uri.parse("http://" <> host <> ":" <> int.to_string(port)) {
+        Ok(parsed) ->
+          parsed.host == Some(host)
+          && parsed.port == Some(port)
+          && parsed.userinfo == None
+          && parsed.path == ""
+          && parsed.query == None
+          && parsed.fragment == None
+          && host != ""
+          && string.trim(host) == host
+        Error(_) -> False
+      }
+    _ -> False
   }
 }
 

@@ -1,12 +1,12 @@
 //// The OSINT watcher: an actor that wakes on a timer and polls the
 //// monitored repository list for new commits.
 ////
-//// Polling (GitHub API over the project's egress) lands in phase 5; the
-//// actor scaffolding here — self-rescheduling timer, status subject — is
-//// final so the real poller drops into `poll/1` without touching the
-//// web layer or supervision.
+//// The global interval controls scheduler granularity; each configured
+//// repository is fetched only once per repository interval.
 
+import gleam/dict.{type Dict}
 import gleam/erlang/process.{type Subject}
+import gleam/int
 import gleam/list
 import gleam/option.{None, Some}
 import gleam/otp/actor
@@ -33,6 +33,7 @@ pub type State {
     polls: Int,
     watching: Int,
     interval_ms: Int,
+    last_attempt: Dict(Int, Int),
     connection: sqlight.Connection,
   )
 }
@@ -43,7 +44,10 @@ pub fn start(
   connection: sqlight.Connection,
 ) -> Result(Subject(Message), actor.StartError) {
   let started =
-    actor.new_with_initialiser(1000, initialise(interval_ms, connection))
+    actor.new_with_initialiser(
+      1000,
+      initialise(int.max(interval_ms, 1000), connection),
+    )
     |> actor.on_message(handle_message)
     |> actor.start
   case started {
@@ -60,7 +64,14 @@ fn initialise(
   fn(subject: Subject(Message)) {
     process.send_after(subject, interval_ms, Poll)
     let state =
-      State(subject:, polls: 0, watching: 0, interval_ms:, connection:)
+      State(
+        subject:,
+        polls: 0,
+        watching: 0,
+        interval_ms:,
+        last_attempt: dict.new(),
+        connection:,
+      )
     actor.initialised(state) |> actor.returning(subject) |> Ok
   }
 }
@@ -71,10 +82,11 @@ fn handle_message(
 ) -> actor.Next(State, Message) {
   case message {
     Poll -> {
-      // Phase 5 replaces this no-op body with the provider poll.
-      let watching = poll(state)
+      let #(watching, last_attempt) = poll(state)
       process.send_after(state.subject, state.interval_ms, Poll)
-      actor.continue(State(..state, polls: state.polls + 1, watching:))
+      actor.continue(
+        State(..state, polls: state.polls + 1, watching:, last_attempt:),
+      )
     }
     GetStatus(reply_with) -> {
       process.send(
@@ -86,17 +98,47 @@ fn handle_message(
   }
 }
 
-/// One poll cycle. Phase 5 replaces this body: list enabled repos from
-/// the store, fetch each branch head over the provider API using the
-/// project's egress, record unseen commits as osint events.
-fn poll(state: State) -> Int {
+@external(erlang, "sentinel_http_ffi", "monotonic_milliseconds")
+fn monotonic_ms() -> Int
+
+pub fn due(now_ms: Int, last_ms: Int, interval_sec: Int) -> Bool {
+  now_ms - last_ms >= int.max(interval_sec, 60) * 1000
+}
+
+fn poll(state: State) -> #(Int, Dict(Int, Int)) {
   case osint.list_repos(state.connection) {
-    Error(_) -> 0
+    Error(_) -> #(state.watching, state.last_attempt)
     Ok(repos) -> {
       let enabled = list.filter(repos, fn(repo) { repo.enabled })
-      list.each(enabled, fn(repo) { poll_repo(state.connection, repo) })
-      list.length(enabled)
+      let attempts =
+        list.fold(enabled, dict.new(), fn(acc, repo) {
+          let now = monotonic_ms()
+          let previous = dict.get(state.last_attempt, repo.id)
+          case previous |> gleam_due(now, repo.interval_sec) {
+            Ok(last) -> dict.insert(acc, repo.id, last)
+            Error(_) -> {
+              poll_repo(state.connection, repo)
+              dict.insert(acc, repo.id, monotonic_ms())
+            }
+          }
+        })
+      #(list.length(enabled), attempts)
     }
+  }
+}
+
+fn gleam_due(
+  previous: Result(Int, Nil),
+  now: Int,
+  interval_sec: Int,
+) -> Result(Int, Nil) {
+  case previous {
+    Ok(last) ->
+      case due(now, last, interval_sec) {
+        True -> Error(Nil)
+        False -> Ok(last)
+      }
+    Error(_) -> Error(Nil)
   }
 }
 

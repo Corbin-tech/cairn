@@ -60,7 +60,8 @@ pub fn create(
   case
     sqlight.query(
       "insert into pocs (template_id, name, severity, tags, path, feed_id)
-       values (?, ?, ?, ?, ?, ?)",
+       values (?, ?, ?, ?, ?, ?)
+       returning id, template_id, name, severity, tags, path, feed_id, synced_at",
       on: connection,
       with: [
         sqlight.text(template_id),
@@ -70,10 +71,11 @@ pub fn create(
         sqlight.text(path),
         sqlight.nullable(sqlight.int, feed_id),
       ],
-      expecting: nil_decoder(),
+      expecting: poc.decoder(),
     )
   {
-    Ok(_) -> fetch_last(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -171,25 +173,15 @@ pub fn add_feed(
 ) -> Result(Int, sqlight.Error) {
   case
     sqlight.query(
-      "insert into poc_feeds (name, url) values (?, ?)",
+      "insert into poc_feeds (name, url) values (?, ?)
+       returning id",
       on: connection,
       with: [sqlight.text(name), sqlight.text(url)],
-      expecting: nil_decoder(),
+      expecting: int_decoder(),
     )
   {
-    Ok(_) ->
-      case
-        sqlight.query(
-          "select last_insert_rowid()",
-          on: connection,
-          with: [],
-          expecting: int_decoder(),
-        )
-      {
-        Ok([id]) -> Ok(id)
-        Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-        Error(error) -> Error(error)
-      }
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -205,35 +197,4 @@ fn feed_decoder() -> decode.Decoder(#(Int, String, String, Bool)) {
 fn int_decoder() -> decode.Decoder(Int) {
   use id <- decode.field(0, decode.int)
   decode.success(id)
-}
-
-fn fetch_last(
-  connection: sqlight.Connection,
-) -> Result(poc.Poc, sqlight.Error) {
-  case
-    sqlight.query(
-      "select last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: int_decoder(),
-    )
-  {
-    Ok([id]) ->
-      case
-        sqlight.query(
-          "select id, template_id, name, severity, tags, path, feed_id,
-                  synced_at
-           from pocs where id = ?",
-          on: connection,
-          with: [sqlight.int(id)],
-          expecting: poc.decoder(),
-        )
-      {
-        Ok([found]) -> Ok(found)
-        Ok(_) -> Error(unexpected("inserted poc could not be read back"))
-        Error(error) -> Error(error)
-      }
-    Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-    Error(error) -> Error(error)
-  }
 }

@@ -6,6 +6,7 @@
 //// in `store/approvals.decide`).
 
 import gleam/bit_array
+import gleam/bool
 import gleam/dynamic.{type Dynamic}
 import gleam/dynamic/decode
 import gleam/http
@@ -18,6 +19,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam_sentinel/agent
+import gleam_sentinel/agent/llm
 import gleam_sentinel/agent/runtime
 import gleam_sentinel/config.{type Config}
 import gleam_sentinel/evidence
@@ -900,19 +902,22 @@ fn evidence_download(
   case int.parse(id), int.parse(evidence_id) {
     Error(_), _ -> bad_request("finding id must be an integer")
     _, Error(_) -> bad_request("evidence id must be an integer")
-    Ok(_), Ok(eid) ->
+    Ok(finding_id), Ok(eid) ->
       case evidence_store.get(ctx.db, eid) {
         Error(_) -> wisp.internal_server_error()
         Ok(None) -> wisp.not_found()
-        Ok(Some(record)) -> {
+        Ok(Some(record)) if record.finding_id == finding_id -> {
           let path = evidence.stored_path(ctx.config.data_dir, record)
-          // The stored prefix is the content digest, so serving is
-          // integrity-checked by construction; content type comes from
-          // the catalog row, not the request.
           wisp.response(200)
-          |> response.set_header("content-type", record.content_type)
+          |> response.set_header("content-type", "application/octet-stream")
+          |> response.set_header(
+            "content-disposition",
+            "attachment; filename=\"" <> evidence.sanitise(record.name) <> "\"",
+          )
+          |> response.set_header("x-content-type-options", "nosniff")
           |> wisp.set_body(wisp.File(path: path, offset: 0, limit: option.None))
         }
+        Ok(Some(_)) -> wisp.not_found()
       }
   }
 }
@@ -1093,10 +1098,7 @@ fn decide_approval(id: String, request: Request, ctx: Context) -> Response {
                 let executions = case verdict {
                   approval.Approve ->
                     tools.execute_approved(ctx.db, ctx.config, updated.id)
-                  approval.Deny -> {
-                    let _ = tool_runs.deny_for_approval(ctx.db, updated.id)
-                    []
-                  }
+                  approval.Deny -> []
                 }
                 list.each(executions, fn(execution) {
                   let _ =
@@ -1476,18 +1478,26 @@ fn resolve_fuzz_route(
                 Some(pid) if pid != profile.project_id ->
                   Error("egress profile belongs to a different project")
                 _ ->
-                  case
-                    egress.kind_from_string(egress.kind_to_string(profile.kind))
-                  {
-                    Ok(egress.Wireguard) | Ok(egress.Openvpn) ->
+                  case profile.kind {
+                    egress.Wireguard | egress.Openvpn ->
                       Error(
                         "VPN egress requires an external tunnel manager; connect it first or choose an HTTP/SOCKS5 profile",
                       )
-                    _ ->
+                    egress.Direct ->
                       Ok(FuzzRoute(
-                        proxy_url: egress.proxy_url(profile),
+                        proxy_url: None,
                         to_json: egress.to_json(profile),
                       ))
+                    egress.HttpProxy | egress.Socks5 ->
+                      case egress.proxy_url(profile) {
+                        Some(url) ->
+                          Ok(FuzzRoute(
+                            proxy_url: Some(url),
+                            to_json: egress.to_json(profile),
+                          ))
+                        None ->
+                          Error("proxy profile has an invalid host or port")
+                      }
                   }
               }
           }
@@ -1774,57 +1784,33 @@ fn launch_campaign(id: String, ctx: Context) -> Response {
   case int.parse(id) {
     Error(_) -> bad_request("campaign id must be an integer")
     Ok(campaign_id) ->
-      case campaigns.get_campaign(ctx.db, campaign_id) {
-        Error(_) -> wisp.internal_server_error()
-        Ok(None) -> wisp.not_found()
-        Ok(Some(found)) ->
-          case campaigns.list_targets(ctx.db, campaign_id) {
-            Error(_) -> wisp.internal_server_error()
-            Ok(targets) -> {
-              let created =
-                list.filter_map(targets, fn(target) {
-                  let prompt = found.objective <> "
-Target: " <> target.target <> "
-Campaign: " <> found.name
-                  case
-                    tasks.create_task(
-                      ctx.db,
-                      Some(found.project_id),
-                      "campaign",
-                      prompt,
-                    )
-                  {
-                    Ok(task) -> {
-                      let _ = campaigns.attach_task(ctx.db, target.id, task.id)
-                      orchestrator.send_enqueue(
-                        ctx.orchestrator,
-                        task.id,
-                        prompt,
-                      )
-                      Ok(task)
-                    }
-                    Error(_) -> Error(Nil)
-                  }
-                })
-              let _ =
-                campaigns.set_campaign_status(ctx.db, campaign_id, "running")
-              let _ =
-                approvals.audit_record(
-                  ctx.db,
-                  "operator",
-                  "campaign.launch",
-                  found.name,
-                  int.to_string(list.length(created)) <> " tasks queued",
-                )
-              json_ok(
-                json.object([
-                  #("ok", json.bool(True)),
-                  #("queued", json.int(list.length(created))),
-                  #("tasks", json.array(created, task_model.to_json)),
-                ]),
-              )
-            }
-          }
+      case campaigns.launch(ctx.db, campaign_id) {
+        Error(campaigns.NotLaunchable) ->
+          wisp.response(409)
+          |> wisp.json_body(
+            "{\"ok\":false,\"error\":\"campaign must exist, be unlaunched, and have 1-10 targets\"}",
+          )
+        Error(campaigns.LaunchStoreError(_)) -> wisp.internal_server_error()
+        Ok(created) -> {
+          list.each(created, fn(task) {
+            orchestrator.send_enqueue(ctx.orchestrator, task.id)
+          })
+          let _ =
+            approvals.audit_record(
+              ctx.db,
+              "operator",
+              "campaign.launch",
+              id,
+              int.to_string(list.length(created)) <> " tasks queued",
+            )
+          json_ok(
+            json.object([
+              #("ok", json.bool(True)),
+              #("queued", json.int(list.length(created))),
+              #("tasks", json.array(created, task_model.to_json)),
+            ]),
+          )
+        }
       }
   }
 }
@@ -1885,17 +1871,22 @@ fn list_tasks(ctx: Context) -> Response {
 fn create_task(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, task_input_decoder()) {
-      Ok(input) ->
+      Ok(input) -> {
+        use <- bool.guard(
+          string.byte_size(input.prompt) > llm.max_user_bytes,
+          bad_request("task prompt exceeds the 8192-byte limit"),
+        )
         case
           tasks.create_task(ctx.db, input.project_id, input.kind, input.prompt)
         {
           Ok(record) -> {
             // The orchestrator persists status/result rows as it executes.
-            orchestrator.send_enqueue(ctx.orchestrator, record.id, input.prompt)
+            orchestrator.send_enqueue(ctx.orchestrator, record.id)
             json_created(task_model.to_json(record))
           }
           Error(_) -> wisp.internal_server_error()
         }
+      }
       Error(_) -> bad_request("expected {prompt, project_id?, kind?}")
     }
   })
@@ -1924,8 +1915,12 @@ fn save_agent_settings(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, model_settings_input_decoder()) {
       Ok(input) ->
-        case input.provider {
-          "openai" | "anthropic" ->
+        case
+          input.provider,
+          model_settings.endpoint_origin(input.provider, input.endpoint),
+          model_settings.valid_key(input.api_key)
+        {
+          "openai", Ok(_), True | "anthropic", Ok(_), True ->
             case
               model_settings.upsert(
                 ctx.db,
@@ -1942,13 +1937,15 @@ fn save_agent_settings(request: Request, ctx: Context) -> Response {
                     "operator",
                     "agent.settings",
                     input.provider,
-                    input.model,
+                    "",
                   )
                 ok_true()
               }
               Error(_) -> wisp.internal_server_error()
             }
-          _ -> bad_request("provider must be openai|anthropic")
+          "openai", _, _ | "anthropic", _, _ ->
+            bad_request("invalid model endpoint or API key format")
+          _, _, _ -> bad_request("provider must be openai|anthropic")
         }
       Error(_) -> bad_request("expected {provider, model, endpoint?, api_key?}")
     }
@@ -2000,12 +1997,16 @@ fn chat_messages(id: String, ctx: Context) -> Response {
 fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, chat_message_input_decoder()) {
-      Ok(content) ->
+      Ok(content) -> {
+        use <- bool.guard(
+          string.byte_size(content) > llm.max_user_bytes,
+          bad_request("chat message exceeds the 8192-byte limit"),
+        )
         case int.parse(id) {
           Ok(id) ->
             case tasks.add_message(ctx.db, id, "user", content) {
-              Ok(_) -> {
-                let reply = runtime.respond(ctx.db, id, content)
+              Ok(message) -> {
+                let reply = runtime.respond(ctx.db, message)
                 let _ = tasks.add_message(ctx.db, id, "assistant", reply)
                 wisp.json_response(
                   json.to_string(
@@ -2021,6 +2022,7 @@ fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
             }
           Error(_) -> bad_request("session id must be an integer")
         }
+      }
       Error(_) -> bad_request("expected {content}")
     }
   })

@@ -19,23 +19,31 @@ import sqlight
 
 pub fn respond(
   connection: sqlight.Connection,
-  session_id: Int,
-  content: String,
+  message: tasks.ChatMessage,
 ) -> String {
-  case string.trim(content) {
+  case string.trim(message.content) {
     "/help" -> local_help()
     "/finding " <> rest -> record_finding_command(connection, rest)
-    _ -> llm_response(connection, session_id)
+    _ -> llm_response(connection, message)
   }
 }
 
-fn llm_response(connection: sqlight.Connection, session_id: Int) -> String {
+fn llm_response(
+  connection: sqlight.Connection,
+  message: tasks.ChatMessage,
+) -> String {
   case model_settings.active(connection) {
     Error(_) -> "agent error: model settings could not be read"
     Ok(None) ->
       "No LLM provider is configured. Configure one with PUT /api/agent/settings; local commands: /help. Nothing was fabricated."
     Ok(Some(settings)) -> {
-      let history = case tasks.list_messages(connection, session_id) {
+      let history = case
+        tasks.recent_messages_through(
+          connection,
+          message.session_id,
+          message.id,
+        )
+      {
         Ok(rows) ->
           list.map(rows, fn(row) {
             case row.role {
@@ -44,10 +52,13 @@ fn llm_response(connection: sqlight.Connection, session_id: Int) -> String {
               _ -> ChatMessage(User, row.content)
             }
           })
-        Error(_) -> []
+        Error(_) -> [ChatMessage(User, message.content)]
       }
-      let messages = [ChatMessage(System, sentinel_system_prompt()), ..history]
-      case llm.complete(settings, messages) {
+      let messages = [
+        ChatMessage(System, sentinel_system_prompt()),
+        ..llm.recent_context(history)
+      ]
+      case llm.complete(connection, settings, messages) {
         Ok(text) -> text
         Error(error) -> "agent provider error: " <> describe_llm_error(error)
       }
@@ -109,6 +120,12 @@ fn local_help() -> String {
 fn describe_llm_error(error: llm.LlmError) -> String {
   case error {
     llm.NotConfigured -> "not configured"
+    llm.InvalidEndpoint -> "provider endpoint is invalid"
+    llm.BudgetExceeded -> "provider usage limit reached; no request sent"
+    llm.BudgetUnavailable ->
+      "provider usage limit could not be checked; no request sent"
+    llm.InputTooLarge ->
+      "provider input exceeds the size limit; no request sent"
     llm.EmptyApiKey -> "API key is empty"
     llm.InvalidResponse -> "provider response could not be decoded"
     llm.HttpFailed(reason) -> reason

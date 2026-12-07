@@ -1,16 +1,14 @@
 //// Store: approvals and the audit trail.
 ////
 //// Every action the agent wants to perform is recorded here first. The
-//// decision uses `model/approval.decide` so the state machine (single
-//// irreversible decision per request) is enforced at the storage layer,
-//// and each decision writes an audit row.
+//// store enforces a single irreversible decision per request and the
+//// database writes the corresponding audit row atomically.
 
 import gleam/dynamic/decode
-import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam_sentinel/model/approval
-import gleam_sentinel/store/sql.{changed, nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
 
 pub fn create(
@@ -76,16 +74,20 @@ pub fn create_preparing(
 pub fn mark_ready(
   connection: sqlight.Connection,
   id: Int,
-) -> Result(Nil, sqlight.Error) {
+) -> Result(approval.Approval, sqlight.Error) {
   case
     sqlight.query(
-      "update approvals set status = 'pending' where id = ? and status = 'preparing'",
+      "update approvals set status = 'pending'
+       where id = ? and status = 'preparing'
+         and exists (select 1 from tool_runs where approval_id = approvals.id)
+       returning id, project_id, command, reason, mode, status, decided_at, created_at",
       on: connection,
       with: [sqlight.int(id)],
-      expecting: nil_decoder(),
+      expecting: approval.decoder(),
     )
   {
-    Ok(_) -> Ok(Nil)
+    Ok([ready]) -> Ok(ready)
+    Ok(_) -> Error(unexpected("prepared approval has no bound run"))
     Error(error) -> Error(error)
   }
 }
@@ -129,57 +131,29 @@ pub fn list(
 
 /// Apply a verdict to a pending approval. Returns the updated record, or
 /// `Error(Nil)` when the approval is missing or already decided — callers
-/// translate that into a conflict response. The update is guarded by
-/// `status = 'pending'` and verified with `changes()`, so exactly one
-/// racing decision wins; the loser sees `Error(Nil)` instead of a
-/// misleading success. Every applied decision writes an audit row.
+/// translate that into a conflict response. The guarded statement returns
+/// only the row it updated; the database also audits it in that statement.
 pub fn decide(
   connection: sqlight.Connection,
   id: Int,
   verdict: approval.Verdict,
 ) -> Result(approval.Approval, Nil) {
-  let found = get(connection, id)
-  use record <- result.try(found |> result.replace_error(Nil))
-  use record <- result.try(record |> option.to_result(Nil))
-  use next_status <- result.try(
-    approval.decide(record.status, verdict) |> result.replace_error(Nil),
-  )
-  let updated =
+  use next_status <- result.try(approval.decide(approval.Pending, verdict))
+  case
     sqlight.query(
       "update approvals set status = ?, decided_at = datetime('now')
-       where id = ? and status = 'pending'",
+       where id = ? and status = 'pending'
+       returning id, project_id, command, reason, mode, status, decided_at, created_at",
       on: connection,
       with: [
         sqlight.text(approval.status_to_string(next_status)),
         sqlight.int(id),
       ],
-      expecting: nil_decoder(),
+      expecting: approval.decoder(),
     )
-  case updated {
-    Error(_) -> Error(Nil)
-    Ok(_) ->
-      // A zero-row update means another decision won the race: the
-      // stored status never took this verdict, so report failure
-      // rather than a success that contradicts the record.
-      case changed(connection) {
-        Ok(True) ->
-          case get(connection, id) {
-            Ok(Some(applied)) -> {
-              // Best-effort: audit rows never block the decision itself.
-              let _ =
-                audit_record(
-                  connection,
-                  "operator",
-                  "approval." <> approval.status_to_string(next_status),
-                  "approvals/" <> int.to_string(id),
-                  record.command,
-                )
-              Ok(applied)
-            }
-            _ -> Error(Nil)
-          }
-        _ -> Error(Nil)
-      }
+  {
+    Ok([applied]) -> Ok(applied)
+    _ -> Error(Nil)
   }
 }
 

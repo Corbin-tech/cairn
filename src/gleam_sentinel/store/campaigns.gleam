@@ -1,9 +1,10 @@
 //// Store: campaigns, campaign targets and device inventory.
 
-import gleam/option.{type Option, None, Some}
+import gleam/option.{type Option}
 import gleam/result
 import gleam_sentinel/model/campaign
-import gleam_sentinel/store/sql.{int_decoder, nil_decoder, unexpected}
+import gleam_sentinel/model/task
+import gleam_sentinel/store/sql.{int_decoder, unexpected}
 import sqlight
 
 pub fn create_campaign(
@@ -14,17 +15,19 @@ pub fn create_campaign(
 ) -> Result(campaign.Campaign, sqlight.Error) {
   case
     sqlight.query(
-      "insert into campaigns (project_id, name, objective) values (?, ?, ?)",
+      "insert into campaigns (project_id, name, objective) values (?, ?, ?)
+       returning id, project_id, name, objective, status, created_at",
       on: connection,
       with: [
         sqlight.int(project_id),
         sqlight.text(name),
         sqlight.text(objective),
       ],
-      expecting: nil_decoder(),
+      expecting: campaign.campaign_decoder(),
     )
   {
-    Ok(_) -> fetch_last_campaign(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -34,49 +37,55 @@ pub fn list_campaigns(
   project_id: Int,
 ) -> Result(List(campaign.Campaign), sqlight.Error) {
   sqlight.query(
-    "select id, project_id, name, objective, status, created_at
-     from campaigns where project_id = ? order by id desc",
+    "select id, project_id, name, objective,
+       case
+         when status = 'draft' then status
+         when exists (select 1 from campaign_targets ct left join tasks t on t.id = ct.task_id
+                      where ct.campaign_id = campaigns.id and t.status in ('queued', 'running')) then 'running'
+         when exists (select 1 from campaign_targets ct left join tasks t on t.id = ct.task_id
+                      where ct.campaign_id = campaigns.id and (t.id is null or t.status = 'failed')) then 'failed'
+         else 'completed'
+       end,
+       created_at from campaigns where project_id = ? order by id desc",
     on: connection,
     with: [sqlight.int(project_id)],
     expecting: campaign.campaign_decoder(),
   )
 }
 
-pub fn get_campaign(
-  connection: sqlight.Connection,
-  id: Int,
-) -> Result(Option(campaign.Campaign), sqlight.Error) {
-  case
-    sqlight.query(
-      "select id, project_id, name, objective, status, created_at
-       from campaigns where id = ?",
-      on: connection,
-      with: [sqlight.int(id)],
-      expecting: campaign.campaign_decoder(),
-    )
-  {
-    Ok([]) -> Ok(None)
-    Ok([found]) -> Ok(Some(found))
-    Ok(_) -> Ok(None)
-    Error(error) -> Error(error)
-  }
+pub type LaunchError {
+  NotLaunchable
+  LaunchStoreError(sqlight.Error)
 }
 
-pub fn set_campaign_status(
+pub fn launch(
   connection: sqlight.Connection,
-  id: Int,
-  status: String,
-) -> Result(Nil, sqlight.Error) {
-  case
+  campaign_id: Int,
+) -> Result(List(task.Task), LaunchError) {
+  use launched <- result.try(
     sqlight.query(
-      "update campaigns set status = ? where id = ?",
+      "update campaigns set status = 'running'
+     where id = ? and status = 'draft'
+       and (select count(*) from campaign_targets where campaign_id = campaigns.id) between 1 and 10
+     returning id",
       on: connection,
-      with: [sqlight.text(status), sqlight.int(id)],
-      expecting: nil_decoder(),
+      with: [sqlight.int(campaign_id)],
+      expecting: int_decoder(),
     )
-  {
-    Ok(_) -> Ok(Nil)
-    Error(error) -> Error(error)
+    |> result.map_error(LaunchStoreError),
+  )
+  case launched {
+    [_] ->
+      sqlight.query(
+        "select t.id, t.project_id, t.kind, t.prompt, t.status, t.result, t.created_at
+         from tasks t join campaign_targets ct on t.campaign_target_id = ct.id
+         where ct.campaign_id = ? order by ct.id",
+        on: connection,
+        with: [sqlight.int(campaign_id)],
+        expecting: task.decoder(),
+      )
+      |> result.map_error(LaunchStoreError)
+    _ -> Error(NotLaunchable)
   }
 }
 
@@ -88,17 +97,19 @@ pub fn add_target(
 ) -> Result(campaign.CampaignTarget, sqlight.Error) {
   case
     sqlight.query(
-      "insert into campaign_targets (campaign_id, asset_id, target) values (?, ?, ?)",
+      "insert into campaign_targets (campaign_id, asset_id, target) values (?, ?, ?)
+       returning id, campaign_id, asset_id, target, status, task_id, created_at",
       on: connection,
       with: [
         sqlight.int(campaign_id),
         sqlight.nullable(sqlight.int, asset_id),
         sqlight.text(target),
       ],
-      expecting: nil_decoder(),
+      expecting: campaign.target_decoder(),
     )
   {
-    Ok(_) -> fetch_last_target(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -108,30 +119,14 @@ pub fn list_targets(
   campaign_id: Int,
 ) -> Result(List(campaign.CampaignTarget), sqlight.Error) {
   sqlight.query(
-    "select id, campaign_id, asset_id, target, status, task_id, created_at
-     from campaign_targets where campaign_id = ? order by id",
+    "select ct.id, ct.campaign_id, ct.asset_id, ct.target,
+            coalesce(t.status, ct.status), ct.task_id, ct.created_at
+     from campaign_targets ct left join tasks t on t.id = ct.task_id
+     where ct.campaign_id = ? order by ct.id",
     on: connection,
     with: [sqlight.int(campaign_id)],
     expecting: campaign.target_decoder(),
   )
-}
-
-pub fn attach_task(
-  connection: sqlight.Connection,
-  target_id: Int,
-  task_id: Int,
-) -> Result(Nil, sqlight.Error) {
-  case
-    sqlight.query(
-      "update campaign_targets set task_id = ?, status = 'running' where id = ?",
-      on: connection,
-      with: [sqlight.int(task_id), sqlight.int(target_id)],
-      expecting: nil_decoder(),
-    )
-  {
-    Ok(_) -> Ok(Nil)
-    Error(error) -> Error(error)
-  }
 }
 
 pub fn create_device(
@@ -143,7 +138,8 @@ pub fn create_device(
 ) -> Result(campaign.Device, sqlight.Error) {
   case
     sqlight.query(
-      "insert into devices (project_id, platform, serial, label) values (?, ?, ?, ?)",
+      "insert into devices (project_id, platform, serial, label) values (?, ?, ?, ?)
+       returning id, project_id, platform, serial, label, status, created_at",
       on: connection,
       with: [
         sqlight.nullable(sqlight.int, project_id),
@@ -151,10 +147,11 @@ pub fn create_device(
         sqlight.text(serial),
         sqlight.text(label),
       ],
-      expecting: nil_decoder(),
+      expecting: campaign.device_decoder(),
     )
   {
-    Ok(_) -> fetch_last_device(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted row could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -169,68 +166,4 @@ pub fn list_devices(
     with: [],
     expecting: campaign.device_decoder(),
   )
-}
-
-fn fetch_last_campaign(
-  connection: sqlight.Connection,
-) -> Result(campaign.Campaign, sqlight.Error) {
-  use id <- result.try(last_id(connection))
-  case get_campaign(connection, id) {
-    Ok(Some(found)) -> Ok(found)
-    Ok(None) -> Error(unexpected("inserted campaign could not be read back"))
-    Error(error) -> Error(error)
-  }
-}
-
-fn fetch_last_target(
-  connection: sqlight.Connection,
-) -> Result(campaign.CampaignTarget, sqlight.Error) {
-  use id <- result.try(last_id(connection))
-  case
-    sqlight.query(
-      "select id, campaign_id, asset_id, target, status, task_id, created_at
-       from campaign_targets where id = ?",
-      on: connection,
-      with: [sqlight.int(id)],
-      expecting: campaign.target_decoder(),
-    )
-  {
-    Ok([found]) -> Ok(found)
-    Ok(_) -> Error(unexpected("inserted target could not be read back"))
-    Error(error) -> Error(error)
-  }
-}
-
-fn fetch_last_device(
-  connection: sqlight.Connection,
-) -> Result(campaign.Device, sqlight.Error) {
-  use id <- result.try(last_id(connection))
-  case
-    sqlight.query(
-      "select id, project_id, platform, serial, label, status, created_at
-       from devices where id = ?",
-      on: connection,
-      with: [sqlight.int(id)],
-      expecting: campaign.device_decoder(),
-    )
-  {
-    Ok([found]) -> Ok(found)
-    Ok(_) -> Error(unexpected("inserted device could not be read back"))
-    Error(error) -> Error(error)
-  }
-}
-
-fn last_id(connection: sqlight.Connection) -> Result(Int, sqlight.Error) {
-  case
-    sqlight.query(
-      "select last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: int_decoder(),
-    )
-  {
-    Ok([id]) -> Ok(id)
-    Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-    Error(error) -> Error(error)
-  }
 }

@@ -13,10 +13,14 @@ import gleam_sentinel/config
 import gleam_sentinel/db
 import gleam_sentinel/mitm
 import gleam_sentinel/model/approval
+import gleam_sentinel/model/finding
 import gleam_sentinel/model/flow
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
+import gleam_sentinel/store/evidence
+import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
+import gleam_sentinel/store/projects
 import gleam_sentinel/web/context.{type Context}
 import gleam_sentinel/web/router
 import gleeunit/should
@@ -60,6 +64,83 @@ fn json_array_length(body: String) -> Int {
   let assert Ok(rows) =
     json.parse(from: body, using: decode.list(decode.dynamic))
   list.length(rows)
+}
+
+pub fn evidence_download_requires_its_parent_finding_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(project) = projects.create(connection, "Evidence", "")
+  let assert Ok(first) =
+    findings.create(
+      connection,
+      project.id,
+      None,
+      "First",
+      finding.Info,
+      None,
+      "{}",
+    )
+  let assert Ok(second) =
+    findings.create(
+      connection,
+      project.id,
+      None,
+      "Second",
+      finding.Info,
+      None,
+      "{}",
+    )
+  let assert Ok(record) =
+    evidence.add(
+      connection,
+      first.id,
+      "page.html",
+      "stored",
+      "hash",
+      10,
+      "text/html",
+    )
+  let download = fn(finding_id) {
+    simulate.request(
+      http.Get,
+      "/api/findings/"
+        <> int.to_string(finding_id)
+        <> "/evidence/"
+        <> int.to_string(record.id),
+    )
+    |> authed
+    |> router.handle(ctx)
+  }
+  download(second.id).status |> should.equal(404)
+  download(first.id).status |> should.equal(200)
+}
+
+pub fn invalid_legacy_egress_profile_is_rejected_before_send_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(project) = projects.create(connection, "Egress", "")
+  let assert Ok(Nil) =
+    sqlight.exec(
+      "insert into egress_profiles (id, project_id, name, kind)
+      values (1, 1, 'Legacy', 'http')",
+      on: connection,
+    )
+  let result =
+    simulate.request(http.Post, "/api/fuzz/send")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("raw", json.string("not a raw request")),
+        #("egress_profile_id", json.int(1)),
+        #("project_id", json.int(project.id)),
+      ]),
+    )
+    |> router.handle(ctx)
+  result.status |> should.equal(400)
+  body_contains(result, "proxy profile has an invalid host or port")
+  |> should.be_true
 }
 
 pub fn unauthenticated_api_returns_401_test() {

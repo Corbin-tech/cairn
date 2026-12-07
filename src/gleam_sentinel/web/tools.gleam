@@ -52,7 +52,7 @@ pub fn request_run_command(
   reason: String,
   mode: approval.Mode,
 ) -> Result(#(approval.Approval, tool_runs.ToolRun), sqlight.Error) {
-  use approval_row <- result.try(approvals.create(
+  use approval_row <- result.try(approvals.create_preparing(
     connection,
     Some(project_id),
     command,
@@ -67,7 +67,8 @@ pub fn request_run_command(
     "run_command",
     input,
   ))
-  Ok(#(approval_row, run))
+  use ready <- result.try(approvals.mark_ready(connection, approval_row.id))
+  Ok(#(ready, run))
 }
 
 /// Raise an approval-bound nuclei template execution. The template path is
@@ -117,11 +118,8 @@ pub fn request_nuclei_run(
     "run_nuclei",
     input,
   ))
-  use Nil <- result.try(approvals.mark_ready(connection, approval_row.id))
-  case approvals.get(connection, approval_row.id) {
-    Ok(Some(ready)) -> Ok(#(ready, run))
-    _ -> Error(sql.unexpected("prepared approval could not be read back"))
-  }
+  use ready <- result.try(approvals.mark_ready(connection, approval_row.id))
+  Ok(#(ready, run))
 }
 
 /// Execute all pending rows attached to an approved approval. Rows are
@@ -131,14 +129,9 @@ pub fn execute_approved(
   config: Config,
   approval_id: Int,
 ) -> List(ExecutionSummary) {
-  case
-    approvals.get(connection, approval_id),
-    tool_runs.pending_for_approval(connection, approval_id)
-  {
-    Ok(Some(approval_row)), Ok(pending)
-      if approval_row.status == approval.Approved
-    ->
-      list.map(pending, fn(run) {
+  case tool_runs.claim_for_approval(connection, approval_id) {
+    Ok(claimed) ->
+      list.map(claimed, fn(run) {
         case execute_run(connection, config, run) {
           Ok(output) -> {
             let _ = tool_runs.complete(connection, run.id, "completed", output)
@@ -151,7 +144,7 @@ pub fn execute_approved(
           }
         }
       })
-    _, _ -> []
+    Error(_) -> []
   }
 }
 

@@ -8,6 +8,7 @@ import gleam/json
 import gleam/list
 import gleam/result
 import gleam/string
+import gleam/uri
 
 pub type Commit {
   Commit(sha: String, message: String)
@@ -51,7 +52,7 @@ pub fn commits_page(
     "https://api.github.com/repos/"
     <> repo
     <> "/commits?sha="
-    <> branch
+    <> uri.percent_encode(branch)
     <> "&per_page="
     <> int.to_string(per_page)
     <> "&page="
