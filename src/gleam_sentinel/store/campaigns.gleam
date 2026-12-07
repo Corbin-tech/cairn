@@ -58,6 +58,8 @@ pub type LaunchError {
   LaunchStoreError(sqlight.Error)
 }
 
+pub const max_targets = 10
+
 pub fn launch(
   connection: sqlight.Connection,
   campaign_id: Int,
@@ -66,10 +68,10 @@ pub fn launch(
     sqlight.query(
       "update campaigns set status = 'running'
      where id = ? and status = 'draft'
-       and (select count(*) from campaign_targets where campaign_id = campaigns.id) between 1 and 10
+       and (select count(*) from campaign_targets where campaign_id = campaigns.id) between 1 and ?
      returning id",
       on: connection,
-      with: [sqlight.int(campaign_id)],
+      with: [sqlight.int(campaign_id), sqlight.int(max_targets)],
       expecting: int_decoder(),
     )
     |> result.map_error(LaunchStoreError),

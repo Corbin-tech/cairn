@@ -1738,7 +1738,16 @@ fn list_campaigns(request: Request, ctx: Context) -> Response {
 fn create_campaign(request: Request, ctx: Context) -> Response {
   wisp.require_json(request, fn(body: Dynamic) {
     case decode.run(body, campaign_input_decoder()) {
-      Ok(input) ->
+      Ok(input) -> {
+        let count = list.length(input.targets)
+        use <- bool.guard(
+          count < 1 || count > campaigns.max_targets,
+          bad_request(
+            "campaign must have 1-"
+            <> int.to_string(campaigns.max_targets)
+            <> " targets",
+          ),
+        )
         case
           campaigns.create_campaign(
             ctx.db,
@@ -1757,12 +1766,13 @@ fn create_campaign(request: Request, ctx: Context) -> Response {
                 "operator",
                 "campaign.create",
                 input.name,
-                int.to_string(list.length(input.targets)) <> " targets",
+                int.to_string(count) <> " targets",
               )
             json_created(campaign.campaign_to_json(created))
           }
           Error(_) -> wisp.internal_server_error()
         }
+      }
       Error(_) ->
         bad_request("expected {project_id, name, objective?, targets?}")
     }

@@ -17,6 +17,7 @@ import gleam_sentinel/model/finding
 import gleam_sentinel/model/flow
 import gleam_sentinel/orchestrator
 import gleam_sentinel/osint/watcher
+import gleam_sentinel/store/campaigns
 import gleam_sentinel/store/evidence
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
@@ -64,6 +65,35 @@ fn json_array_length(body: String) -> Int {
   let assert Ok(rows) =
     json.parse(from: body, using: decode.list(decode.dynamic))
   list.length(rows)
+}
+
+pub fn campaign_creation_rejects_unlaunchable_target_counts_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(project) = projects.create(connection, "Campaign project", "")
+  let create = fn(count) {
+    simulate.request(http.Post, "/api/campaigns")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("project_id", json.int(project.id)),
+        #("name", json.string("Plan")),
+        #(
+          "targets",
+          json.array(list.repeat("example.invalid", count), json.string),
+        ),
+      ]),
+    )
+    |> router.handle(ctx)
+  }
+  create(0).status |> should.equal(400)
+  let too_many = create(11)
+  too_many.status |> should.equal(400)
+  body_contains(too_many, "campaign must have 1-10 targets") |> should.be_true
+  campaigns.list_campaigns(connection, project.id) |> should.equal(Ok([]))
+  create(1).status |> should.equal(201)
+  create(10).status |> should.equal(201)
 }
 
 pub fn evidence_download_requires_its_parent_finding_test() {
