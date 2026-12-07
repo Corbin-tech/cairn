@@ -13,6 +13,7 @@ import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam/string
 import gleam_sentinel/config.{type Config}
+import gleam_sentinel/evidence
 import gleam_sentinel/model/approval
 import gleam_sentinel/model/finding
 import gleam_sentinel/runtime
@@ -20,6 +21,7 @@ import gleam_sentinel/store/approvals
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/pocs
 import gleam_sentinel/store/tool_runs
+import simplifile
 import sqlight
 
 pub type ToolError {
@@ -85,11 +87,20 @@ pub fn request_nuclei_run(
     reason,
     mode,
   ))
+  let digest = case pocs.get(connection, poc_id) {
+    Ok(Some(template)) ->
+      case simplifile.read_bits(template.path) {
+        Ok(bits) -> evidence.digest_hex(bits)
+        Error(_) -> ""
+      }
+    _ -> ""
+  }
   let input =
     json.to_string(
       json.object([
         #("poc_id", json.int(poc_id)),
         #("target", json.string(target)),
+        #("template_sha256", json.string(digest)),
       ]),
     )
   use run <- result.try(tool_runs.create(
@@ -109,9 +120,13 @@ pub fn execute_approved(
   config: Config,
   approval_id: Int,
 ) -> List(ExecutionSummary) {
-  case tool_runs.pending_for_approval(connection, approval_id) {
-    Error(_) -> []
-    Ok(pending) ->
+  case
+    approvals.get(connection, approval_id),
+    tool_runs.pending_for_approval(connection, approval_id)
+  {
+    Ok(Some(approval_row)), Ok(pending)
+      if approval_row.status == approval.Approved
+    ->
       list.map(pending, fn(run) {
         case execute_run(connection, config, run) {
           Ok(output) -> {
@@ -125,6 +140,7 @@ pub fn execute_approved(
           }
         }
       })
+    _, _ -> []
   }
 }
 
@@ -150,15 +166,19 @@ fn execute_command_run(
   })
   use command <- result.try(decode_command(run.input_json))
   case runtime.run_command_in(config.data_dir, project_id, command, 10_000) {
-    Ok(result) ->
-      Ok(
+    Ok(result) -> {
+      let text =
         "workspace: "
         <> result.workspace
         <> "\nexit: "
         <> int.to_string(result.exit_code)
         <> "\n"
-        <> result.output,
-      )
+        <> result.output
+      case result.exit_code {
+        0 -> Ok(text)
+        _ -> Error(ExecutionFailed(text))
+      }
+    }
     Error(error) -> Error(ExecutionFailed(runtime.describe_error(error)))
   }
 }
@@ -177,6 +197,10 @@ fn execute_nuclei_run(
     Ok(Some(template)) -> Ok(template)
     _ -> Error(BadInput)
   })
+  use Nil <- result.try(verify_template_digest(
+    template.path,
+    input.template_sha256,
+  ))
   let command =
     "nuclei -t "
     <> runtime.shell_quote(template.path)
@@ -188,7 +212,7 @@ fn execute_nuclei_run(
     Ok(result) -> {
       let findings_created =
         parse_nuclei_findings(connection, project_id, result.output)
-      Ok(
+      let text =
         "workspace: "
         <> result.workspace
         <> "\nexit: "
@@ -196,14 +220,17 @@ fn execute_nuclei_run(
         <> "\nfindings_created: "
         <> int.to_string(findings_created)
         <> "\n"
-        <> result.output,
-      )
+        <> result.output
+      case result.exit_code {
+        0 -> Ok(text)
+        _ -> Error(ExecutionFailed(text))
+      }
     }
   }
 }
 
 type NucleiInput {
-  NucleiInput(poc_id: Int, target: String)
+  NucleiInput(poc_id: Int, target: String, template_sha256: String)
 }
 
 fn decode_nuclei_input(input_json: String) -> Result(NucleiInput, ToolError) {
@@ -216,7 +243,12 @@ fn decode_nuclei_input(input_json: String) -> Result(NucleiInput, ToolError) {
 fn nuclei_input_decoder() -> decode.Decoder(NucleiInput) {
   use poc_id <- decode.field("poc_id", decode.int)
   use target <- decode.field("target", decode.string)
-  decode.success(NucleiInput(poc_id:, target:))
+  use template_sha256 <- decode.optional_field(
+    "template_sha256",
+    "",
+    decode.string,
+  )
+  decode.success(NucleiInput(poc_id:, target:, template_sha256:))
 }
 
 type NucleiResultLine {
@@ -297,7 +329,28 @@ fn command_decoder() -> decode.Decoder(String) {
   decode.success(command)
 }
 
-pub fn describe_error(error: ToolError) -> String {
+pub fn verify_template_digest(
+  path: String,
+  approved_digest: String,
+) -> Result(Nil, ToolError) {
+  case approved_digest {
+    "" -> Error(ExecutionFailed("approved template digest missing"))
+    _ ->
+      case simplifile.read_bits(path) {
+        Error(_) -> Error(ExecutionFailed("template file unreadable"))
+        Ok(bits) ->
+          case evidence.digest_hex(bits) == approved_digest {
+            True -> Ok(Nil)
+            False ->
+              Error(ExecutionFailed(
+                "template changed after approval; request a fresh approval",
+              ))
+          }
+      }
+  }
+}
+
+fn describe_error(error: ToolError) -> String {
   case error {
     ApprovalMissing -> "approval missing"
     StoreFailed -> "tool run store failed"

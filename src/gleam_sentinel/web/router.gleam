@@ -1080,7 +1080,10 @@ fn decide_approval(id: String, request: Request, ctx: Context) -> Response {
                 let executions = case verdict {
                   approval.Approve ->
                     tools.execute_approved(ctx.db, ctx.config, updated.id)
-                  approval.Deny -> []
+                  approval.Deny -> {
+                    let _ = tool_runs.deny_for_approval(ctx.db, updated.id)
+                    []
+                  }
                 }
                 list.each(executions, fn(execution) {
                   let _ =

@@ -6,7 +6,7 @@
 
 import gleam/dynamic/decode
 import gleam/option.{type Option, None, Some}
-import gleam_sentinel/store/sql.{int_decoder, nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{nil_decoder, unexpected}
 import sqlight
 
 pub type ToolRun {
@@ -56,7 +56,8 @@ pub fn create(
   case
     sqlight.query(
       "insert into tool_runs (approval_id, project_id, tool, input_json)
-       values (?, ?, ?, ?)",
+       values (?, ?, ?, ?)
+       returning id, approval_id, project_id, tool, input_json, status, output, created_at, completed_at",
       on: connection,
       with: [
         sqlight.int(approval_id),
@@ -64,10 +65,11 @@ pub fn create(
         sqlight.text(tool),
         sqlight.text(input_json),
       ],
-      expecting: nil_decoder(),
+      expecting: decoder(),
     )
   {
-    Ok(_) -> fetch_last(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted tool run could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -121,6 +123,25 @@ pub fn pending_for_approval(
   )
 }
 
+pub fn deny_for_approval(
+  connection: sqlight.Connection,
+  approval_id: Int,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "update tool_runs
+       set status = 'denied', output = 'approval denied before execution', completed_at = datetime('now')
+       where approval_id = ? and status = 'pending'",
+      on: connection,
+      with: [sqlight.int(approval_id)],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
 /// Mark a run terminal. The status transition is guarded so a duplicate
 /// decision or actor retry cannot execute/complete the same row twice.
 pub fn complete(
@@ -140,29 +161,6 @@ pub fn complete(
     )
   {
     Ok(_) -> Ok(Nil)
-    Error(error) -> Error(error)
-  }
-}
-
-fn fetch_last(
-  connection: sqlight.Connection,
-) -> Result(ToolRun, sqlight.Error) {
-  case
-    sqlight.query(
-      "select last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: int_decoder(),
-    )
-  {
-    Ok([id]) ->
-      case get(connection, id) {
-        Ok(Some(found)) -> Ok(found)
-        Ok(None) ->
-          Error(unexpected("inserted tool run could not be read back"))
-        Error(error) -> Error(error)
-      }
-    Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
     Error(error) -> Error(error)
   }
 }

@@ -10,7 +10,7 @@ import gleam/int
 import gleam/option.{type Option, None, Some}
 import gleam/result
 import gleam_sentinel/model/approval
-import gleam_sentinel/store/sql.{changed, int_decoder, nil_decoder, unexpected}
+import gleam_sentinel/store/sql.{changed, nil_decoder, unexpected}
 import sqlight
 
 pub fn create(
@@ -23,7 +23,8 @@ pub fn create(
   case
     sqlight.query(
       "insert into approvals (project_id, command, reason, mode)
-       values (?, ?, ?, ?)",
+       values (?, ?, ?, ?)
+       returning id, project_id, command, reason, mode, status, decided_at, created_at",
       on: connection,
       with: [
         sqlight.nullable(sqlight.int, project_id),
@@ -31,10 +32,11 @@ pub fn create(
         sqlight.text(reason),
         sqlight.text(approval.mode_to_string(mode)),
       ],
-      expecting: nil_decoder(),
+      expecting: approval.decoder(),
     )
   {
-    Ok(_) -> fetch_last(connection)
+    Ok([created]) -> Ok(created)
+    Ok(_) -> Error(unexpected("inserted approval could not be read back"))
     Error(error) -> Error(error)
   }
 }
@@ -199,27 +201,4 @@ fn audit_decoder() -> decode.Decoder(AuditEntry) {
     detail:,
     created_at:,
   ))
-}
-
-fn fetch_last(
-  connection: sqlight.Connection,
-) -> Result(approval.Approval, sqlight.Error) {
-  case
-    sqlight.query(
-      "select last_insert_rowid()",
-      on: connection,
-      with: [],
-      expecting: int_decoder(),
-    )
-  {
-    Ok([id]) ->
-      case get(connection, id) {
-        Ok(Some(found)) -> Ok(found)
-        Ok(None) ->
-          Error(unexpected("inserted approval could not be read back"))
-        Error(error) -> Error(error)
-      }
-    Ok(_) -> Error(unexpected("no row for last_insert_rowid()"))
-    Error(error) -> Error(error)
-  }
 }
