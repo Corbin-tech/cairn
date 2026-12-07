@@ -202,7 +202,7 @@ pub fn list_events(
 ) -> Result(List(Event), sqlight.Error) {
   sqlight.query(
     "select id, repo_id, sha, summary, verdict, created_at
-     from osint_events where repo_id = ? order by created_at desc limit 100",
+     from osint_events where repo_id = ? order by created_at desc, id desc limit 100",
     on: connection,
     with: [sqlight.int(repo_id)],
     expecting: event_decoder(),
