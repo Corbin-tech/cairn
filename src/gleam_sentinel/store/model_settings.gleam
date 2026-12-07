@@ -136,6 +136,18 @@ pub fn upsert(
   model: String,
   api_key: String,
 ) -> Result(Nil, sqlight.Error) {
+  save(connection, provider, Some(endpoint), model, api_key)
+}
+
+pub fn save(
+  connection: sqlight.Connection,
+  provider: String,
+  endpoint: Option(String),
+  model: String,
+  api_key: String,
+) -> Result(Nil, sqlight.Error) {
+  let preserve_endpoint = endpoint == None && api_key == ""
+  let endpoint = option.unwrap(endpoint, "")
   use origin <- result.try(
     endpoint_origin(provider, endpoint)
     |> result.replace_error(unexpected("invalid model endpoint")),
@@ -149,12 +161,12 @@ pub fn upsert(
       "insert into model_settings (provider, endpoint, model, api_key, origin, updated_at)
        values (?, ?, ?, ?, ?, datetime('now'))
        on conflict(provider) do update set
-         endpoint = excluded.endpoint,
+         endpoint = case when ?6 then model_settings.endpoint else excluded.endpoint end,
          model = excluded.model,
-         origin = excluded.origin,
+         origin = case when ?6 then model_settings.origin else excluded.origin end,
          api_key = case
            when excluded.api_key <> '' then excluded.api_key
-           when model_settings.origin = excluded.origin
+           when ?6 or model_settings.origin = excluded.origin
              then model_settings.api_key
            else ''
          end,
@@ -166,6 +178,10 @@ pub fn upsert(
         sqlight.text(model),
         sqlight.text(api_key),
         sqlight.text(origin),
+        sqlight.int(case preserve_endpoint {
+          True -> 1
+          False -> 0
+        }),
       ],
       expecting: nil_decoder(),
     )

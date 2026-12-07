@@ -23,6 +23,7 @@ import gleam_sentinel/store/campaigns
 import gleam_sentinel/store/evidence
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
+import gleam_sentinel/store/model_settings
 import gleam_sentinel/store/projects
 import gleam_sentinel/web/context.{type Context}
 import gleam_sentinel/web/router
@@ -67,6 +68,37 @@ fn json_array_length(body: String) -> Int {
   let assert Ok(rows) =
     json.parse(from: body, using: decode.list(decode.dynamic))
   list.length(rows)
+}
+
+pub fn model_only_save_preserves_replacement_endpoint_and_key_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let save = fn(extra) {
+    simulate.request(http.Put, "/api/agent/settings")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("provider", json.string("openai")),
+        #("model", json.string("after")),
+        ..extra
+      ]),
+    )
+    |> router.handle(ctx)
+  }
+  let endpoint = "https://replacement.example.invalid/v1/chat/completions"
+  let assert Ok(Nil) =
+    model_settings.upsert(connection, "openai", endpoint, "before", "new-key")
+  save([#("api_key", json.string(""))]).status |> should.equal(200)
+  let assert Ok(Some(preserved)) = model_settings.active(connection)
+  preserved.endpoint |> should.equal(endpoint)
+  preserved.model |> should.equal("after")
+  preserved.api_key |> should.equal("new-key")
+
+  save([#("endpoint", json.string(""))]).status |> should.equal(200)
+  let assert Ok(Some(reset)) = model_settings.get(connection, "openai")
+  reset.endpoint |> should.equal("")
+  reset.api_key |> should.equal("")
 }
 
 pub fn finding_creation_rejects_another_projects_asset_test() {

@@ -1935,12 +1935,15 @@ fn save_agent_settings(request: Request, ctx: Context) -> Response {
       Ok(input) ->
         case
           input.provider,
-          model_settings.endpoint_origin(input.provider, input.endpoint),
+          model_settings.endpoint_origin(
+            input.provider,
+            option.unwrap(input.endpoint, ""),
+          ),
           model_settings.valid_key(input.api_key)
         {
           "openai", Ok(_), True | "anthropic", Ok(_), True ->
             case
-              model_settings.upsert(
+              model_settings.save(
                 ctx.db,
                 input.provider,
                 input.endpoint,

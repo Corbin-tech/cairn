@@ -2,7 +2,7 @@
 //// accepts; handlers translate decode failures into 400s.
 
 import gleam/dynamic/decode
-import gleam/option.{type Option}
+import gleam/option.{type Option, None}
 
 pub type CredentialsInput {
   CredentialsInput(username: String, password: String)
@@ -102,7 +102,7 @@ pub type MitmStartInput {
 pub type ModelSettingsInput {
   ModelSettingsInput(
     provider: String,
-    endpoint: String,
+    endpoint: Option(String),
     model: String,
     api_key: String,
   )
@@ -340,7 +340,11 @@ pub fn device_input_decoder() -> decode.Decoder(DeviceInput) {
 
 pub fn model_settings_input_decoder() -> decode.Decoder(ModelSettingsInput) {
   use provider <- decode.field("provider", decode.string)
-  use endpoint <- decode.optional_field("endpoint", "", decode.string)
+  use endpoint <- decode.optional_field(
+    "endpoint",
+    None,
+    decode.map(decode.string, option.Some),
+  )
   use model <- decode.field("model", decode.string)
   use api_key <- decode.optional_field("api_key", "", decode.string)
   decode.success(ModelSettingsInput(provider:, endpoint:, model:, api_key:))

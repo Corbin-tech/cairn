@@ -177,16 +177,50 @@ async function refreshCampaigns(){
 $('campaignProject').onchange=async()=>{try{await refreshCampaigns()}catch(e){say(e.message,true)}};
 window.launchCampaign=async id=>{try{const j=await api('/api/campaigns/'+id+'/launch',{method:'POST'});await refreshCampaigns();say('queued '+j.queued+' campaign tasks')}catch(e){say(e.message,true)}};
 let savedLlmSettings=[],llmSettingsLoaded=false,llmSettingsLoading=false,llmLoadId=0;
-function resetLlmSettings(){savedLlmSettings=[];llmSettingsLoaded=false;llmSettingsLoading=false;llmLoadId++;loadLlmForm();$('saveLlm').disabled=true}
-function loadLlmForm(){const saved=savedLlmSettings.find(s=>s.provider===$('llmProvider').value);$('llmEndpoint').value=saved?.endpoint??'';$('llmModel').value=saved?.model??'';$('llmKey').value=''}
-$('llmProvider').onchange=loadLlmForm;
+let llmSettingsSaving=false,llmKeyEndpoint='';
+const dirtyLlmFields=new Set(),llmFields=['llmEndpoint','llmModel','llmKey'];
+function lockLlmForm(locked){for(const id of ['llmProvider',...llmFields])$(id).disabled=locked}
+function resetLlmSettings(){savedLlmSettings=[];llmSettingsLoaded=false;llmSettingsLoading=false;llmSettingsSaving=false;llmLoadId++;resetLlmForm();lockLlmForm(false);$('saveLlm').disabled=true}
+function loadLlmForm(){
+  const saved=savedLlmSettings.find(s=>s.provider===$('llmProvider').value);
+  if(!dirtyLlmFields.has('llmEndpoint'))$('llmEndpoint').value=saved?.endpoint??'';
+  if(!dirtyLlmFields.has('llmModel'))$('llmModel').value=saved?.model??'';
+  if(!dirtyLlmFields.has('llmKey'))$('llmKey').value='';
+}
+function resetLlmForm(){dirtyLlmFields.clear();llmKeyEndpoint='';loadLlmForm()}
+for(const id of llmFields)$(id).oninput=()=>{
+  dirtyLlmFields.add(id);
+  if(id==='llmKey')llmKeyEndpoint=$('llmEndpoint').value;
+};
+$('llmProvider').onchange=resetLlmForm;
 $('saveLlm').disabled=true;
-$('saveLlm').onclick=async()=>{$('saveLlm').disabled=true;try{await api('/api/agent/settings',{method:'PUT',body:JSON.stringify({provider:$('llmProvider').value,endpoint:$('llmEndpoint').value,model:$('llmModel').value,api_key:$('llmKey').value})});$('llmKey').value='';await refreshAgent(true)}catch(e){$('saveLlm').disabled=false;say(e.message,true)}};
-async function refreshAgent(force=false){
-  if(llmSettingsLoading||(!force&&llmSettingsLoaded))return;
+$('saveLlm').onclick=async()=>{
+  const endpoint=$('llmEndpoint').value,api_key=$('llmKey').value,editEndpoint=dirtyLlmFields.has('llmEndpoint');
+  if(api_key&&!editEndpoint&&endpoint!==llmKeyEndpoint){
+    say('The saved endpoint changed. Re-enter the API key for the current endpoint.',true);
+    return;
+  }
+  const payload={provider:$('llmProvider').value,model:$('llmModel').value,api_key};
+  if(editEndpoint||api_key)payload.endpoint=endpoint;
+  const loadId=llmLoadId;
+  llmSettingsSaving=true;
+  $('saveLlm').disabled=true;
+  lockLlmForm(true);
+  try{
+    await api('/api/agent/settings',{method:'PUT',body:JSON.stringify(payload)});
+    if(loadId!==llmLoadId)return;
+    dirtyLlmFields.clear();
+    llmKeyEndpoint='';
+    $('llmKey').value='';
+    llmSettingsLoaded=false;
+  }catch(e){if(loadId===llmLoadId)say(e.message,true)}
+  finally{if(loadId===llmLoadId){llmSettingsSaving=false;lockLlmForm(false);$('saveLlm').disabled=!llmSettingsLoaded}}
+  if(loadId===llmLoadId&&!llmSettingsLoaded)await refreshAgent();
+};
+async function refreshAgent(){
+  if(llmSettingsLoading||llmSettingsSaving)return;
   const loadId=++llmLoadId;
   llmSettingsLoading=true;
-  llmSettingsLoaded=false;
   $('saveLlm').disabled=true;
   try{
     const settings=await api('/api/agent/settings');
@@ -195,9 +229,8 @@ async function refreshAgent(force=false){
     $('llmList').innerHTML=settings.map(s=>`<div class="probe">${esc(s.provider)} — ${esc(s.model)} ${s.api_key_set?'key set':'no key'}</div>`).join('');
     loadLlmForm();
     llmSettingsLoaded=true;
-    $('saveLlm').disabled=false;
   }catch(e){if(loadId===llmLoadId)say(e.message,true)}
-  finally{if(loadId===llmLoadId)llmSettingsLoading=false}
+  finally{if(loadId===llmLoadId){llmSettingsLoading=false;$('saveLlm').disabled=!llmSettingsLoaded}}
 }
 $('newChat').onclick=async()=>{const pid=$('chatProject').value||selectedProject;const j=await api('/api/sessions',{method:'POST',body:JSON.stringify({project_id:pid?+pid:null,title:$('chatTitle').value})});$('chatId').value=j.id};
 $('sendChat').onclick=async()=>{const id=$('chatId').value;const j=await api('/api/sessions/'+id+'/messages',{method:'POST',body:JSON.stringify({content:$('chatMessage').value})});$('chatLog').textContent+='\n\nyou: '+$('chatMessage').value+'\n\nsentinel: '+j.reply;$('chatMessage').value=''};
