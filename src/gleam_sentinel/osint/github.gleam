@@ -113,7 +113,7 @@ fn collect_since(
   acc: List(Commit),
 ) -> Result(List(Commit), PollError) {
   use commits <- result.try(commits_page(repo, branch, 100, page))
-  let combined = list.append(acc, commits)
+  let combined = list.unique(list.append(acc, commits))
   let found = list.any(commits, fn(commit) { commit.sha == last_seen })
   case found, list.length(commits), page {
     True, _, _ -> Ok(combined)
