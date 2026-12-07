@@ -4,7 +4,7 @@ An authorized-penetration-testing operations console written in [Gleam](https://
 
 > **Authorized targets only.** Sentinel supports testing of systems you have written authorization to test. Read [`docs/security.md`](docs/security.md) before use. Report vulnerabilities in Sentinel itself privately per [`SECURITY.md`](SECURITY.md).
 
-**Status: 0.2.0 integration release.** The application compiles, 63 tests pass, and the main workflows are live: operator auth, projects/assets/findings/evidence/reports, approval-gated workspace command execution, plaintext HTTP MITM capture, WebFuzz with egress profiles, Nuclei template sync/execution, GitHub OSINT polling, LLM-backed chat/tasks, devices inventory, and campaign fanout. Some roadmap items remain explicitly partial; see [`docs/roadmap.md`](docs/roadmap.md).
+**Status: 0.2.0 integration release.** The application compiles, 66 tests pass, and the main workflows are live: operator auth, projects/assets/findings/evidence/reports, approval-gated workspace command execution, plaintext HTTP MITM capture, WebFuzz with egress profiles, Nuclei template sync/execution, GitHub OSINT polling, LLM-backed chat/tasks, devices inventory, and campaign fanout. Some roadmap items remain explicitly partial; see [`docs/roadmap.md`](docs/roadmap.md).
 
 ![Sentinel console dashboard](docs/screenshots/console.png)
 
@@ -35,7 +35,7 @@ gleam test         # test suite
 gleam run -m gleam_sentinel -- version
 ```
 
-On first boot Sentinel creates `data/sentinel.db` and `data/sentinel.token` (mode 0600). Every `/api` route except documented probes/auth bootstrap requires `Authorization: Bearer <token>`; operator session tokens are also accepted.
+On first boot Sentinel creates `data/sentinel.db` and `data/sentinel.token` (mode 0600). Every `/api` route except documented probes/auth status/login requires `Authorization: Bearer <token>`; operator session tokens are also accepted. First-user bootstrap is open only as a route but requires the machine bearer token, so local shell access alone cannot silently create an operator account.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
@@ -80,7 +80,7 @@ GET /api/version
 GET /api/probes/ready
 GET /api/help
 GET /api/auth/status
-POST /api/auth/bootstrap   # only while no users exist
+POST /api/auth/bootstrap   # machine token required; only while no users exist
 POST /api/auth/login
 ```
 
