@@ -108,7 +108,7 @@ function rows(el,items,fn){el.innerHTML=items.map(fn).join('')||'<tr><td class="
 function esc(s){return String(s??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]))}
 async function openProbe(name){const path=name==='ready'?'/api/probes/ready':'/api/'+name;try{$('probeOut').textContent=JSON.stringify(await api(path),null,2)}catch(e){$('probeOut').textContent=e.message}}
 document.querySelectorAll('[data-probe]').forEach(b=>b.onclick=()=>openProbe(b.dataset.probe));
-document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===b?'true':'false'));document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('active',p.id==='pane-'+b.dataset.tab));refresh()});
+document.querySelectorAll('.tab').forEach(b=>b.onclick=()=>{document.querySelectorAll('.tab').forEach(x=>x.setAttribute('aria-selected',x===b?'true':'false'));document.querySelectorAll('.pane').forEach(p=>p.classList.toggle('active',p.id==='pane-'+b.dataset.tab));scheduleCampaignPoll();refresh()});
 $('saveMachineToken').onclick=()=>{token=$('machineToken').value.trim();signedInUser='';localStorage.setItem('sentinelToken',token);localStorage.removeItem('sentinelUser');refresh()};
 $('loginBtn').onclick=async()=>authPost('login');$('bootstrapBtn').onclick=async()=>authPost('bootstrap');
 $('logoutBtn').onclick=async()=>{try{await api('/api/auth/logout',{method:'POST'})}catch{};token='';signedInUser='';localStorage.removeItem('sentinelToken');localStorage.removeItem('sentinelUser');$('authStatus').textContent='signed out';clearWorkspace();probes()};
@@ -145,15 +145,34 @@ window.syncFeed=async id=>{const j=await api('/api/poc-feeds/'+id+'/sync',{metho
 $('addWatch').onclick=async()=>{await api('/api/osint/repos',{method:'POST',body:JSON.stringify({repo:$('osintRepo').value,branch:$('osintBranch').value})});refreshIntel()};
 $('createCampaign').onclick=async()=>{try{const pid=$('campaignProject').value||selectedProject;await api('/api/campaigns',{method:'POST',body:JSON.stringify({project_id:+pid,name:$('campaignName').value,objective:$('campaignObjective').value,targets:$('campaignTargets').value.split('\n').map(x=>x.trim()).filter(Boolean)})});await refreshCampaigns()}catch(e){say(e.message,true)}};
 let currentCampaignProject='',campaignRefreshId=0;
+let campaignPollTimer=null,campaignRunning=false;
 function campaignProjectId(){return String($('campaignProject').value||selectedProject||'')}
+function canPollCampaigns(){return token&&campaignRunning&&currentCampaignProject===campaignProjectId()&&document.visibilityState==='visible'&&$('pane-intel').classList.contains('active')}
+function stopCampaignPoll(){clearTimeout(campaignPollTimer);campaignPollTimer=null}
+function scheduleCampaignPoll(){
+  stopCampaignPoll();
+  if(!canPollCampaigns())return;
+  campaignPollTimer=setTimeout(async()=>{
+    campaignPollTimer=null;
+    if(!canPollCampaigns())return;
+    try{await refreshCampaigns()}catch(e){say(e.message,true)}
+  },4000);
+}
+document.addEventListener('visibilitychange',scheduleCampaignPoll);
 async function refreshCampaigns(){
   const pid=campaignProjectId(),requestId=++campaignRefreshId;
-  if(pid!==currentCampaignProject||!pid)rows($('campaignsBody'),[],()=> '');
+  stopCampaignPoll();
+  if(pid!==currentCampaignProject||!pid){
+    campaignRunning=false;
+    rows($('campaignsBody'),[],()=> '');
+  }
   currentCampaignProject=pid;
   if(!pid)return;
   const items=await api('/api/campaigns?project='+pid);
   if(requestId!==campaignRefreshId||pid!==campaignProjectId())return;
   rows($('campaignsBody'),items,c=>`<tr><td>${c.id}</td><td>${esc(c.name)}</td><td>${esc(c.status)}</td><td>${c.status==='draft'?`<button class="btn small secondary" onclick="launchCampaign(${c.id})">launch</button>`:''}</td></tr>`)
+  campaignRunning=items.some(c=>c.status==='running');
+  scheduleCampaignPoll();
 }
 $('campaignProject').onchange=async()=>{try{await refreshCampaigns()}catch(e){say(e.message,true)}};
 window.launchCampaign=async id=>{try{const j=await api('/api/campaigns/'+id+'/launch',{method:'POST'});await refreshCampaigns();say('queued '+j.queued+' campaign tasks')}catch(e){say(e.message,true)}};
@@ -182,7 +201,7 @@ async function refreshAgent(force=false){
 }
 $('newChat').onclick=async()=>{const pid=$('chatProject').value||selectedProject;const j=await api('/api/sessions',{method:'POST',body:JSON.stringify({project_id:pid?+pid:null,title:$('chatTitle').value})});$('chatId').value=j.id};
 $('sendChat').onclick=async()=>{const id=$('chatId').value;const j=await api('/api/sessions/'+id+'/messages',{method:'POST',body:JSON.stringify({content:$('chatMessage').value})});$('chatLog').textContent+='\n\nyou: '+$('chatMessage').value+'\n\nsentinel: '+j.reply;$('chatMessage').value=''};
-function clearWorkspace(){resetLlmSettings();['assetProject','findingProject','fuzzProject','egressProject','cmdProject','campaignProject','chatProject','mitmProject'].forEach(id=>$(id).innerHTML='<option value="">—</option>');['assetValue','findingTitle','cmdText','cmdReason','campaignName','campaignObjective','campaignTargets','chatMessage'].forEach(id=>$(id).value='');['projectsBody','assetsBody','findingsBody','flowsBody','runsBody','auditBody','pocsBody','osintBody','campaignsBody'].forEach(id=>$(id).innerHTML='');['approvalsList','egressList','feedsList','llmList'].forEach(id=>$(id).innerHTML='');say('signed out')}
+function clearWorkspace(){resetLlmSettings();campaignRefreshId++;currentCampaignProject='';campaignRunning=false;stopCampaignPoll();['assetProject','findingProject','fuzzProject','egressProject','cmdProject','campaignProject','chatProject','mitmProject'].forEach(id=>$(id).innerHTML='<option value="">—</option>');['assetValue','findingTitle','cmdText','cmdReason','campaignName','campaignObjective','campaignTargets','chatMessage'].forEach(id=>$(id).value='');['projectsBody','assetsBody','findingsBody','flowsBody','runsBody','auditBody','pocsBody','osintBody','campaignsBody'].forEach(id=>$(id).innerHTML='');['approvalsList','egressList','feedsList','llmList'].forEach(id=>$(id).innerHTML='');say('signed out')}
 async function probes(){if(token){try{await api('/api/users')}catch{token='';signedInUser='';localStorage.removeItem('sentinelToken');localStorage.removeItem('sentinelUser')}}for(const [id,path] of [['healthBadge','/api/health'],['readyBadge','/api/probes/ready']]){try{const r=await fetch(path);const healthy=r.ok&&(id!=='readyBadge'||(await r.json()).ready===true);$(id).textContent=healthy?(id==='healthBadge'?'health ok':'ready ok'):(id==='healthBadge'?'health failed':'not ready');$(id).classList.toggle('ok',healthy)}catch{$(id).textContent='offline';$(id).classList.remove('ok')}}$('authBadge').textContent=signedInUser?'operator: '+signedInUser:(token?'machine token active':'signed out')}
 async function refresh(){if(!token){say('save a machine token or sign in');return}try{await refreshProjects();await Promise.allSettled([refreshAssets(),refreshFindings(),refreshFlows(),refreshEgress(),refreshMitm(),refreshApprovals(),refreshRuns(),refreshAudit(),refreshIntel(),refreshCampaigns(),refreshAgent()]);say('ready')}catch(e){say(e.message,true)}}
 probes();if(token)refresh();
