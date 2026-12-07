@@ -46,6 +46,7 @@ On first boot Sentinel creates `data/sentinel.db` and `data/sentinel.token` (mod
 | `SENTINEL_TOKEN` | generated | Machine bearer token override |
 | `SENTINEL_OSINT_INTERVAL_MS` | `60000` | OSINT watcher poll interval |
 | `SENTINEL_APPROVAL_MODE` | `manual` | Default approval mode |
+| `SENTINEL_COMMAND_TIMEOUT_MS` | `300000` | Ceiling for one approved command; requests may ask for less |
 | `GITHUB_TOKEN` | unset | Optional GitHub API token for OSINT polling |
 
 Keep the console loopback-only unless you have independently secured the deployment.

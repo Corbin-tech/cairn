@@ -48,6 +48,7 @@ fn test_context(connection: sqlight.Connection) -> Context {
       db_path: ":memory:",
       osint_poll_ms: 3_600_000,
       default_approval_mode: approval.Manual,
+      command_timeout_ms: 300_000,
     ),
     api_token: token,
     orchestrator: orchestrator_subject,
@@ -459,4 +460,39 @@ pub fn flows_limit_is_clamped_to_1_500_test() {
   // limit=99999 clamps down to 500; only 3 rows exist.
   let huge = get("?limit=99999")
   json_array_length(simulate.read_body(huge)) |> should.equal(3)
+}
+
+pub fn usage_meter_reports_budget_without_cost_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let response =
+    simulate.request(http.Get, "/api/agent/usage")
+    |> authed
+    |> router.handle(ctx)
+  response.status |> should.equal(200)
+  body_contains(response, "\"calls_per_day\":100") |> should.be_true
+  body_contains(response, "cost_usd") |> should.be_false
+}
+
+pub fn command_timeout_is_clamped_and_shown_to_the_approver_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let assert Ok(project) = projects.create(connection, "Timeouts", "")
+  let response =
+    simulate.request(http.Post, "/api/tools/run-command")
+    |> authed
+    |> simulate.json_body(
+      json.object([
+        #("project_id", json.int(project.id)),
+        #("command", json.string("sleep 1")),
+        #("reason", json.string("check")),
+        #("timeout_s", json.int(99_999)),
+      ]),
+    )
+    |> router.handle(ctx)
+  response.status |> should.equal(201)
+  body_contains(response, "check [timeout 300s]") |> should.be_true
+  body_contains(response, "\\\"timeout_s\\\":300") |> should.be_true
 }

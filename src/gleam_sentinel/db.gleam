@@ -365,6 +365,25 @@ pub const migrations = [
     end;
     ",
   ),
+  #(
+    8,
+    "
+    create table llm_usage (
+      id integer primary key,
+      created_at integer not null default (unixepoch()),
+      source text not null,
+      provider text not null,
+      model text not null,
+      status text not null check (status in ('ok', 'error')),
+      input_tokens integer not null default 0,
+      cached_tokens integer not null default 0,
+      cache_write_tokens integer not null default 0,
+      output_tokens integer not null default 0,
+      elapsed_ms integer not null default 0
+    );
+    create index llm_usage_at on llm_usage(created_at);
+    ",
+  ),
 ]
 
 /// Open (creating if needed) the database and bring its schema up to date.

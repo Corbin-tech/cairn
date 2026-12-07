@@ -21,6 +21,9 @@ pub type Config {
     osint_poll_ms: Int,
     /// Approval mode used when a session does not override it.
     default_approval_mode: approval.Mode,
+    /// Ceiling for one approved command's wall-clock time. A request may
+    /// ask for less; it can never ask for more.
+    command_timeout_ms: Int,
   )
 }
 
@@ -35,6 +38,8 @@ pub fn load() -> Config {
     db_path: env_or("SENTINEL_DB", data_dir <> "/sentinel.db"),
     osint_poll_ms: int_or("SENTINEL_OSINT_INTERVAL_MS", 60_000),
     default_approval_mode: mode_or("SENTINEL_APPROVAL_MODE", approval.Manual),
+    command_timeout_ms: int_or("SENTINEL_COMMAND_TIMEOUT_MS", 300_000)
+      |> int.clamp(1000, 3_600_000),
   )
 }
 

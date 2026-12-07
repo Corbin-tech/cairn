@@ -192,6 +192,12 @@ pub fn save(
 }
 
 /// Reserve a provider call before sending; failures count and are not retried.
+/// Provider calls allowed per rolling minute and per rolling day, per
+/// database. Call limits, not dollar caps.
+pub const calls_per_minute = 10
+
+pub const calls_per_day = 100
+
 pub fn reserve_request(
   connection: sqlight.Connection,
 ) -> Result(Bool, sqlight.Error) {
@@ -199,11 +205,11 @@ pub fn reserve_request(
     sqlight.query(
       "insert into llm_requests (requested_at)
      select unixepoch()
-     where (select count(*) from llm_requests where requested_at > unixepoch() - 60) < 10
-       and (select count(*) from llm_requests where requested_at > unixepoch() - 86400) < 100
+     where (select count(*) from llm_requests where requested_at > unixepoch() - 60) < ?
+       and (select count(*) from llm_requests where requested_at > unixepoch() - 86400) < ?
      returning id",
       on: connection,
-      with: [],
+      with: [sqlight.int(calls_per_minute), sqlight.int(calls_per_day)],
       expecting: int_decoder(),
     )
   {

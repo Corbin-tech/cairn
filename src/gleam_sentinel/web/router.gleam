@@ -47,6 +47,7 @@ import gleam_sentinel/store/egress as egress_store
 import gleam_sentinel/store/evidence as evidence_store
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/flows
+import gleam_sentinel/store/llm_usage
 import gleam_sentinel/store/model_settings
 import gleam_sentinel/store/osint
 import gleam_sentinel/store/pocs
@@ -185,6 +186,7 @@ pub fn handle(request: Request, ctx: Context) -> Response {
         // -- Agent + chat sessions ---------------------------------------
         http.Get, ["api", "agent", "tools"] -> agent_tools()
         http.Get, ["api", "agent", "settings"] -> agent_settings(ctx)
+        http.Get, ["api", "agent", "usage"] -> agent_usage(ctx)
         http.Put, ["api", "agent", "settings"] ->
           save_agent_settings(request, ctx)
         http.Post, ["api", "sessions"] -> create_chat_session(request, ctx)
@@ -342,6 +344,7 @@ fn api_help() -> Response {
             json.array(
               [
                 "GET/PUT /api/agent/settings",
+                "GET /api/agent/usage",
                 "GET /api/agent/tools",
                 "POST /api/sessions",
                 "POST /api/sessions/:id/messages",
@@ -1174,12 +1177,18 @@ fn request_command_run(request: Request, ctx: Context) -> Response {
     case decode.run(body, run_command_input_decoder()) {
       Ok(input) -> {
         let mode = resolve_approval_mode(ctx, input.session_id)
+        let timeout_s =
+          tools.command_timeout_s(
+            option.unwrap(input.timeout_s, tools.default_command_timeout_s),
+            ctx.config.command_timeout_ms,
+          )
         case
           tools.request_run_command(
             ctx.db,
             input.project_id,
             input.command,
             input.reason,
+            timeout_s,
             mode,
           )
         {
@@ -1190,7 +1199,10 @@ fn request_command_run(request: Request, ctx: Context) -> Response {
                 "operator",
                 "tool.request",
                 "run_command",
-                input.command,
+                input.command
+                  <> " [timeout "
+                  <> int.to_string(timeout_s)
+                  <> "s]",
               )
             json_created(
               json.object([
@@ -1209,7 +1221,9 @@ fn request_command_run(request: Request, ctx: Context) -> Response {
         }
       }
       Error(_) ->
-        bad_request("expected {project_id, command, reason?, session_id?}")
+        bad_request(
+          "expected {project_id, command, reason?, session_id?, timeout_s?}",
+        )
     }
   })
 }
@@ -2027,13 +2041,26 @@ fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
           Ok(id) ->
             case tasks.add_message(ctx.db, id, "user", content) {
               Ok(message) -> {
+                let before = result.unwrap(llm_usage.latest_id(ctx.db), 0)
                 let reply = runtime.respond(ctx.db, message)
                 let _ = tasks.add_message(ctx.db, id, "assistant", reply)
+                // The meter for this turn: the provider call it made, if
+                // any (local commands such as /help make none).
+                let usage = case llm_usage.since(ctx.db, before, "chat") {
+                  Ok(rows) ->
+                    case list.last(rows) {
+                      Ok(row) -> llm_usage.row_to_json(row)
+                      Error(_) -> json.null()
+                    }
+                  Error(_) -> json.null()
+                }
                 wisp.json_response(
                   json.to_string(
                     json.object([
                       #("ok", json.bool(True)),
                       #("reply", json.string(reply)),
+                      #("usage", usage),
+                      #("meter", agent_meter_json(ctx)),
                     ]),
                   ),
                   201,
@@ -2047,6 +2074,46 @@ fn append_chat_message(id: String, request: Request, ctx: Context) -> Response {
       Error(_) -> bad_request("expected {content}")
     }
   })
+}
+
+/// The console's meter (after Freehand's status line): provider calls
+/// against the budget, and tokens with their cached share. No cost.
+fn agent_usage(ctx: Context) -> Response {
+  case
+    llm_usage.totals(ctx.db, 3600),
+    llm_usage.totals(ctx.db, 86_400),
+    llm_usage.totals(ctx.db, 0),
+    llm_usage.recent(ctx.db, 20)
+  {
+    Ok(hour), Ok(day), Ok(all), Ok(recent) ->
+      json_ok(
+        json.object([
+          #("meter", agent_meter_json(ctx)),
+          #("last_hour", llm_usage.totals_to_json(hour)),
+          #("last_day", llm_usage.totals_to_json(day)),
+          #("all_time", llm_usage.totals_to_json(all)),
+          #("recent", json.array(recent, llm_usage.row_to_json)),
+          #(
+            "note",
+            json.string(
+              "Token counts are as the provider reported them; input includes cached tokens. Sentinel shows no cost estimate.",
+            ),
+          ),
+        ]),
+      )
+    _, _, _, _ -> wisp.internal_server_error()
+  }
+}
+
+fn agent_meter_json(ctx: Context) -> json.Json {
+  let #(minute, day) = result.unwrap(llm_usage.budget_used(ctx.db), #(0, 0))
+  json.object([
+    #("calls_this_minute", json.int(minute)),
+    #("calls_per_minute", json.int(model_settings.calls_per_minute)),
+    #("calls_today", json.int(day)),
+    #("calls_per_day", json.int(model_settings.calls_per_day)),
+    #("max_output_tokens", json.int(llm.max_output_tokens)),
+  ])
 }
 
 // -- Helpers -------------------------------------------------------------------

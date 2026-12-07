@@ -89,13 +89,18 @@ fn execute(
   let result = case model_settings.active(connection) {
     Ok(Some(settings)) ->
       case
-        llm.complete(connection, settings, [
-          ChatMessage(
-            System,
-            "You are Sentinel's orchestrator for authorized security testing. Answer the operator's task accurately. Do not claim target-side actions were performed; those require approval-gated tools.",
-          ),
-          ChatMessage(User, queued.prompt),
-        ])
+        llm.complete(
+          connection,
+          settings,
+          [
+            ChatMessage(
+              System,
+              "You are Sentinel's orchestrator for authorized security testing. Answer the operator's task accurately. Do not claim target-side actions were performed; those require approval-gated tools.",
+            ),
+            ChatMessage(User, queued.prompt),
+          ],
+          "task",
+        )
       {
         Ok(text) -> Ok(text)
         Error(error) -> Error("provider error: " <> describe_llm_error(error))

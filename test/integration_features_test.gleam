@@ -64,6 +64,7 @@ pub fn approved_tool_run_completes_once_test() {
       project.id,
       "printf approved",
       "test",
+      30,
       approval.Manual,
     )
   run.status |> should.equal("pending")
@@ -96,6 +97,7 @@ pub fn failing_command_is_terminal_failure_test() {
       project.id,
       "printf nope; exit 7",
       "test failure handling",
+      30,
       approval.Manual,
     )
   let assert Ok(_) =
@@ -122,6 +124,7 @@ pub fn denied_tool_run_becomes_terminal_denied_test() {
       project.id,
       "printf must-not-run",
       "test denial",
+      30,
       approval.Manual,
     )
   let assert Ok(_) =
@@ -193,6 +196,7 @@ fn test_config() -> Config {
     db_path: ":memory:",
     osint_poll_ms: 60_000,
     default_approval_mode: approval.Manual,
+    command_timeout_ms: 300_000,
   )
 }
 

@@ -53,6 +53,9 @@ pub type RunCommandInput {
     session_id: Option(Int),
     command: String,
     reason: String,
+    /// Requested wall-clock limit in seconds; clamped to the configured
+    /// ceiling before it is recorded.
+    timeout_s: Option(Int),
   )
 }
 
@@ -276,7 +279,18 @@ pub fn run_command_input_decoder() -> decode.Decoder(RunCommandInput) {
   )
   use command <- decode.field("command", decode.string)
   use reason <- decode.optional_field("reason", "", decode.string)
-  decode.success(RunCommandInput(project_id:, session_id:, command:, reason:))
+  use timeout_s <- decode.optional_field(
+    "timeout_s",
+    option.None,
+    decode.optional(decode.int),
+  )
+  decode.success(RunCommandInput(
+    project_id:,
+    session_id:,
+    command:,
+    reason:,
+    timeout_s:,
+  ))
 }
 
 pub fn egress_input_decoder() -> decode.Decoder(EgressInput) {
