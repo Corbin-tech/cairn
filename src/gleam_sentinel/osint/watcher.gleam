@@ -103,9 +103,17 @@ fn poll(state: State) -> Int {
 fn poll_repo(connection: sqlight.Connection, repo: osint.Repo) -> Nil {
   case repo.provider {
     "github" ->
-      case github.commits(repo.repo, repo.branch, 5) {
-        Error(_) -> Nil
-        Ok(commits) -> record_new_commits(connection, repo, commits)
+      case repo.last_seen_sha {
+        None ->
+          case github.commits(repo.repo, repo.branch, 1) {
+            Error(_) -> Nil
+            Ok(commits) -> record_new_commits(connection, repo, commits)
+          }
+        Some(last) ->
+          case github.commits_since(repo.repo, repo.branch, last) {
+            Error(_) -> Nil
+            Ok(commits) -> record_new_commits(connection, repo, commits)
+          }
       }
     _ -> Nil
   }
@@ -130,21 +138,31 @@ fn record_new_commits(
             None -> list.take(commits, 1)
             Some(last) -> take_until_sha(commits, last, [])
           }
-          unseen
-          |> list.reverse
-          |> list.each(fn(commit) {
-            let summary = first_line(commit.message)
-            let _ =
-              osint.record_event_with_verdict(
-                connection,
-                repo.id,
-                commit.sha,
-                summary,
-                github.verdict(commit.message),
-              )
-          })
-          let _ = osint.mark_seen(connection, repo.id, newest.sha)
-          Nil
+          let all_recorded =
+            unseen
+            |> list.reverse
+            |> list.fold(True, fn(recorded, commit) {
+              let summary = first_line(commit.message)
+              case
+                osint.record_event_with_verdict(
+                  connection,
+                  repo.id,
+                  commit.sha,
+                  summary,
+                  github.verdict(commit.message),
+                )
+              {
+                Ok(_) -> recorded
+                Error(_) -> False
+              }
+            })
+          case all_recorded {
+            True -> {
+              let _ = osint.mark_seen(connection, repo.id, newest.sha)
+              Nil
+            }
+            False -> Nil
+          }
         }
       }
     }

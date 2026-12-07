@@ -38,6 +38,15 @@ pub fn commits(
   branch: String,
   per_page: Int,
 ) -> Result(List(Commit), PollError) {
+  commits_page(repo, branch, per_page, 1)
+}
+
+pub fn commits_page(
+  repo: String,
+  branch: String,
+  per_page: Int,
+  page: Int,
+) -> Result(List(Commit), PollError) {
   let url =
     "https://api.github.com/repos/"
     <> repo
@@ -45,6 +54,8 @@ pub fn commits(
     <> branch
     <> "&per_page="
     <> int.to_string(per_page)
+    <> "&page="
+    <> int.to_string(page)
   let auth_headers = case envoy.get("GITHUB_TOKEN") {
     Ok(token) if token != "" -> [#("authorization", "Bearer " <> token)]
     _ -> []
@@ -82,6 +93,34 @@ fn commit_decoder() -> decode.Decoder(Commit) {
 fn commit_message_decoder() -> decode.Decoder(String) {
   use message <- decode.field("message", decode.string)
   decode.success(message)
+}
+
+/// Fetch pages of commits until `last_seen` is encountered or a bounded
+/// backlog is reached. The result remains newest-first.
+pub fn commits_since(
+  repo: String,
+  branch: String,
+  last_seen: String,
+) -> Result(List(Commit), PollError) {
+  collect_since(repo, branch, last_seen, 1, [])
+}
+
+fn collect_since(
+  repo: String,
+  branch: String,
+  last_seen: String,
+  page: Int,
+  acc: List(Commit),
+) -> Result(List(Commit), PollError) {
+  use commits <- result.try(commits_page(repo, branch, 100, page))
+  let combined = list.append(acc, commits)
+  let found = list.any(commits, fn(commit) { commit.sha == last_seen })
+  case found, list.length(commits), page {
+    True, _, _ -> Ok(combined)
+    False, 100, 10 -> Ok(combined)
+    False, 100, _ -> collect_since(repo, branch, last_seen, page + 1, combined)
+    False, _, _ -> Ok(combined)
+  }
 }
 
 /// Cheap explainable triage hint. It is a hint only; operators make the call.
