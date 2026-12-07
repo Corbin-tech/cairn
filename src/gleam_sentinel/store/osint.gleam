@@ -109,7 +109,7 @@ pub fn add_repo(
   }
 }
 
-/// Record a detected commit and advance the repo's `last_seen_sha`.
+/// Record a detected commit. The watcher advances `last_seen_sha` after the batch is persisted.
 pub fn record_event(
   connection: sqlight.Connection,
   repo_id: Int,
@@ -134,21 +134,28 @@ pub fn record_event(
           expecting: event_decoder(),
         )
       {
-        Ok([event]) ->
-          case
-            sqlight.query(
-              "update osint_repos set last_seen_sha = ? where id = ?",
-              on: connection,
-              with: [sqlight.text(sha), sqlight.int(repo_id)],
-              expecting: nil_decoder(),
-            )
-          {
-            Ok(_) -> Ok(event)
-            Error(error) -> Error(error)
-          }
+        Ok([event]) -> Ok(event)
         Ok(_) -> Error(unexpected("inserted event could not be read back"))
         Error(error) -> Error(error)
       }
+    Error(error) -> Error(error)
+  }
+}
+
+pub fn mark_seen(
+  connection: sqlight.Connection,
+  repo_id: Int,
+  sha: String,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      "update osint_repos set last_seen_sha = ? where id = ?",
+      on: connection,
+      with: [sqlight.text(sha), sqlight.int(repo_id)],
+      expecting: nil_decoder(),
+    )
+  {
+    Ok(_) -> Ok(Nil)
     Error(error) -> Error(error)
   }
 }

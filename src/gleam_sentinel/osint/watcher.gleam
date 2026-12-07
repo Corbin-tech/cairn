@@ -130,7 +130,9 @@ fn record_new_commits(
             None -> list.take(commits, 1)
             Some(last) -> take_until_sha(commits, last, [])
           }
-          list.each(unseen, fn(commit) {
+          unseen
+          |> list.reverse
+          |> list.each(fn(commit) {
             let summary = first_line(commit.message)
             let _ =
               osint.record_event_with_verdict(
@@ -141,6 +143,8 @@ fn record_new_commits(
                 github.verdict(commit.message),
               )
           })
+          let _ = osint.mark_seen(connection, repo.id, newest.sha)
+          Nil
         }
       }
     }

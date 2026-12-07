@@ -17,13 +17,27 @@ import gleam/option.{type Option, None, Some}
 import gleam/otp/actor
 import gleam/result
 import gleam/string
-import gleam_sentinel/fuzz
 import gleam_sentinel/http/raw
 import gleam_sentinel/model/flow
 import gleam_sentinel/store/flows
 import gleam_sentinel/store/users
 import glisten.{type Connection, Packet}
 import sqlight
+
+type HackneyResponse =
+  Result(#(Int, List(#(String, String)), BitArray), String)
+
+@external(erlang, "sentinel_http_ffi", "request")
+fn ffi_request(
+  method: String,
+  url: String,
+  headers: List(#(String, String)),
+  body: String,
+  proxy_url: String,
+) -> HackneyResponse
+
+@external(erlang, "sentinel_mitm_ffi", "request_complete")
+fn request_complete_bits(buffer: BitArray) -> Bool
 
 pub type Message {
   Start(
@@ -170,40 +184,14 @@ fn handle_packet(
   buffer: BitArray,
   conn: Connection(Nil),
 ) -> glisten.Next(BitArray, glisten.Message(Nil)) {
-  case bit_array.to_string(buffer) {
-    Error(_) -> close_with(conn, 400, "request was not valid UTF-8")
-    Ok(text) ->
-      case request_complete(text) {
-        False -> glisten.continue(buffer)
-        True -> forward_request(db, project_id, machine_token, text, conn)
+  case request_complete_bits(buffer) {
+    False -> glisten.continue(buffer)
+    True ->
+      case bit_array.to_string(buffer) {
+        Error(_) -> close_with(conn, 400, "request was not valid UTF-8")
+        Ok(text) -> forward_request(db, project_id, machine_token, text, conn)
       }
   }
-}
-
-fn request_complete(text: String) -> Bool {
-  case string.split_once(text, "\r\n\r\n") {
-    Error(_) -> False
-    Ok(#(head, body)) -> {
-      let expected = content_length(head)
-      string.length(body) >= expected
-    }
-  }
-}
-
-fn content_length(head: String) -> Int {
-  head
-  |> string.split("\r\n")
-  |> list.find_map(fn(line) {
-    case string.lowercase(line) |> string.starts_with("content-length:") {
-      False -> Error(Nil)
-      True ->
-        case string.split_once(line, ":") {
-          Ok(#(_, value)) -> Ok(result.unwrap(int.parse(string.trim(value)), 0))
-          Error(_) -> Ok(0)
-        }
-    }
-  })
-  |> result.unwrap(0)
 }
 
 fn forward_request(
@@ -231,16 +219,28 @@ fn forward_request(
                     "could not parse explicit-proxy request",
                   )
                 Ok(request) ->
-                  case fuzz.send_request_via(request, None) {
+                  case
+                    ffi_request(
+                      http.method_to_string(request.method),
+                      raw.url(request),
+                      request.headers,
+                      request.body,
+                      "",
+                    )
+                  {
                     Error(_) -> close_with(conn, 502, "upstream request failed")
-                    Ok(response) -> {
+                    Ok(#(status, headers, body_bits)) -> {
                       let request_raw = raw.render_request(request)
-                      let response_raw =
-                        render_closing_response(
-                          response.status,
-                          response.headers,
-                          response.body,
-                        )
+                      let evidence_body = case bit_array.to_string(body_bits) {
+                        Ok(body) -> body
+                        Error(_) ->
+                          "[binary response body base64]\n"
+                          <> bit_array.base64_encode(body_bits, True)
+                      }
+                      let evidence_raw =
+                        render_response_text(status, headers, evidence_body)
+                      let wire_response =
+                        render_binary_response(status, headers, body_bits)
                       let _ =
                         flows.record(
                           db,
@@ -248,12 +248,15 @@ fn forward_request(
                           flow.Mitm,
                           http.method_to_string(request.method),
                           raw.url(request),
-                          Some(response.status),
+                          Some(status),
                           request_raw,
-                          Some(response_raw),
+                          Some(evidence_raw),
                         )
                       let _ =
-                        glisten.send(conn, bytes_tree.from_string(response_raw))
+                        glisten.send(
+                          conn,
+                          bytes_tree.from_bit_array(wire_response),
+                        )
                       glisten.stop()
                     }
                   }
@@ -354,6 +357,49 @@ fn proxy_target_to_origin(target: String) -> Result(String, String) {
         }
       }
   }
+}
+
+fn render_response_text(
+  status: Int,
+  headers: List(#(String, String)),
+  body: String,
+) -> String {
+  let header_text =
+    headers
+    |> list.map(fn(pair) { pair.0 <> ": " <> pair.1 })
+    |> string.join("\r\n")
+  "HTTP/1.1 "
+  <> int.to_string(status)
+  <> "\r\n"
+  <> header_text
+  <> "\r\n\r\n"
+  <> body
+}
+
+fn render_binary_response(
+  status: Int,
+  headers: List(#(String, String)),
+  body: BitArray,
+) -> BitArray {
+  let filtered =
+    headers
+    |> list.filter(fn(pair) {
+      let name = string.lowercase(pair.0)
+      name != "content-length"
+      && name != "transfer-encoding"
+      && name != "connection"
+    })
+    |> list.map(fn(pair) { pair.0 <> ": " <> pair.1 })
+    |> string.join("\r\n")
+  let head =
+    "HTTP/1.1 "
+    <> int.to_string(status)
+    <> " Sentinel\r\n"
+    <> filtered
+    <> "\r\ncontent-length: "
+    <> int.to_string(bit_array.byte_size(body))
+    <> "\r\nconnection: close\r\n\r\n"
+  bit_array.concat([bit_array.from_string(head), body])
 }
 
 fn render_closing_response(
