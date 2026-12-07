@@ -96,6 +96,30 @@ pub fn open_routes_answer_without_token_test() {
   body_contains(console, "<title>") |> should.be_true
 }
 
+pub fn bootstrap_requires_machine_token_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let ctx = test_context(connection)
+  let credentials =
+    json.object([
+      #("username", json.string("first-operator")),
+      #("password", json.string("correct horse battery staple")),
+    ])
+
+  let open =
+    simulate.request(http.Post, "/api/auth/bootstrap")
+    |> simulate.json_body(credentials)
+  router.handle(open, ctx).status |> should.equal(401)
+
+  let authorised =
+    simulate.request(http.Post, "/api/auth/bootstrap")
+    |> authed
+    |> simulate.json_body(credentials)
+  let response = router.handle(authorised, ctx)
+  response.status |> should.equal(201)
+  body_contains(response, "first-operator") |> should.be_true
+}
+
 pub fn project_crud_round_trip_test() {
   use connection <- sqlight.with_connection(":memory:")
   let assert Ok(Nil) = db.migrate(connection)

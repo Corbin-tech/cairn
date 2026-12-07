@@ -12,6 +12,7 @@ import gleam_sentinel/store/approvals
 import gleam_sentinel/store/model_settings
 import gleam_sentinel/store/pocs
 import gleam_sentinel/store/projects
+import gleam_sentinel/store/tool_runs
 import gleam_sentinel/store/users
 import gleam_sentinel/web/tools
 import gleeunit/should
@@ -77,6 +78,53 @@ pub fn approved_tool_run_completes_once_test() {
   // Completion is guarded by status=pending; a repeated execution pass is empty.
   tools.execute_approved(connection, config, approval_row.id)
   |> should.equal([])
+}
+
+pub fn failing_command_is_terminal_failure_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let assert Ok(project) = projects.create(connection, "Fail", "")
+  let assert Ok(#(approval_row, run)) =
+    tools.request_run_command(
+      connection,
+      project.id,
+      "printf nope; exit 7",
+      "test failure handling",
+      approval.Manual,
+    )
+  let assert Ok(_) =
+    approvals.decide(connection, approval_row.id, approval.Approve)
+  let executions =
+    tools.execute_approved(connection, test_config(), approval_row.id)
+  case executions {
+    [execution] -> execution.executed |> should.be_false
+    _ -> panic as "expected one execution"
+  }
+  let assert Ok(Some(stored)) = tool_runs.get(connection, run.id)
+  stored.status |> should.equal("failed")
+  let assert Some(output) = stored.output
+  string.contains(output, "exit: 7") |> should.be_true
+}
+
+pub fn denied_tool_run_becomes_terminal_denied_test() {
+  use connection <- sqlight.with_connection(":memory:")
+  let assert Ok(Nil) = db.migrate(connection)
+  let assert Ok(project) = projects.create(connection, "Deny", "")
+  let assert Ok(#(approval_row, run)) =
+    tools.request_run_command(
+      connection,
+      project.id,
+      "printf must-not-run",
+      "test denial",
+      approval.Manual,
+    )
+  let assert Ok(_) =
+    approvals.decide(connection, approval_row.id, approval.Deny)
+  let assert Ok(Nil) = tool_runs.deny_for_approval(connection, approval_row.id)
+  tools.execute_approved(connection, test_config(), approval_row.id)
+  |> should.equal([])
+  let assert Ok(Some(stored)) = tool_runs.get(connection, run.id)
+  stored.status |> should.equal("denied")
 }
 
 pub fn poc_upsert_is_stable_by_template_id_test() {
