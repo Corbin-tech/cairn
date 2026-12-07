@@ -1,6 +1,6 @@
 # Gleam Sentinel
 
-An authorized-penetration-testing agent console, written in [Gleam](https://gleam.run) on the BEAM — a from-scratch system inspired by zgsfsec's [Full-Chain-Sentinel-System](https://github.com/zgsfsec/Full-Chain-Sentinel-System) (中文: 全链哨兵).
+An authorized-penetration-testing agent console, written in [Gleam](https://gleam.run) on the BEAM
 
 > **Authorized targets only.** Sentinel exists to support penetration testing of systems you have written authorization to test. Read [`docs/security.md`](docs/security.md) before running it. Found a vulnerability in Sentinel itself? Report it privately per [`SECURITY.md`](SECURITY.md).
 
