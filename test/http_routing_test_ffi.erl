@@ -2,6 +2,7 @@
 -export([routes_with_environment_proxy/0]).
 
 routes_with_environment_proxy() ->
+    {ok, _} = application:ensure_all_started(hackney),
     {ok, Listener} = gen_tcp:listen(0, [binary, {active, false}, {ip, {127,0,0,1}}]),
     {ok, Port} = inet:port(Listener),
     Base = <<"http://127.0.0.1:", (integer_to_binary(Port))/binary>>,
