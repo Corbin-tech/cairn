@@ -5,6 +5,7 @@
 //// only after its approval row has been irreversibly approved. Denied or
 //// undecided approvals never execute.
 
+import gleam/bit_array
 import gleam/dynamic/decode
 import gleam/int
 import gleam/json
@@ -20,6 +21,7 @@ import gleam_sentinel/runtime
 import gleam_sentinel/store/approvals
 import gleam_sentinel/store/findings
 import gleam_sentinel/store/pocs
+import gleam_sentinel/store/sql
 import gleam_sentinel/store/tool_runs
 import simplifile
 import sqlight
@@ -78,39 +80,84 @@ pub fn request_nuclei_run(
   reason: String,
   mode: approval.Mode,
 ) -> Result(#(approval.Approval, tool_runs.ToolRun), sqlight.Error) {
+  use template <- result.try(case pocs.get(connection, poc_id) {
+    Ok(Some(template)) -> Ok(template)
+    _ -> Error(sql.unexpected("nuclei template is not catalogued"))
+  })
+  use template_bits <- result.try(case simplifile.read_bits(template.path) {
+    Ok(bits) -> Ok(bits)
+    Error(_) -> Error(sql.unexpected("nuclei template file is unreadable"))
+  })
+  let digest = evidence.digest_hex(template_bits)
   let command =
     "nuclei template #" <> int.to_string(poc_id) <> " against " <> target
-  use approval_row <- result.try(approvals.create(
-    connection,
-    Some(project_id),
-    command,
-    reason,
-    mode,
-  ))
-  let digest = case pocs.get(connection, poc_id) {
-    Ok(Some(template)) ->
-      case simplifile.read_bits(template.path) {
-        Ok(bits) -> evidence.digest_hex(bits)
-        Error(_) -> ""
-      }
-    _ -> ""
-  }
   let input =
     json.to_string(
       json.object([
         #("poc_id", json.int(poc_id)),
         #("target", json.string(target)),
         #("template_sha256", json.string(digest)),
+        #(
+          "template_base64",
+          json.string(bit_array.base64_encode(template_bits, True)),
+        ),
       ]),
     )
-  use run <- result.try(tool_runs.create(
-    connection,
-    approval_row.id,
-    Some(project_id),
-    "run_nuclei",
-    input,
-  ))
-  Ok(#(approval_row, run))
+  transact(connection, fn() {
+    use approval_row <- result.try(approvals.create(
+      connection,
+      Some(project_id),
+      command,
+      reason,
+      mode,
+    ))
+    use run <- result.try(tool_runs.create(
+      connection,
+      approval_row.id,
+      Some(project_id),
+      "run_nuclei",
+      input,
+    ))
+    Ok(#(approval_row, run))
+  })
+}
+
+fn sql_exec(
+  connection: sqlight.Connection,
+  statement: String,
+) -> Result(Nil, sqlight.Error) {
+  case
+    sqlight.query(
+      statement,
+      on: connection,
+      with: [],
+      expecting: decode.success(Nil),
+    )
+  {
+    Ok(_) -> Ok(Nil)
+    Error(error) -> Error(error)
+  }
+}
+
+fn transact(
+  connection: sqlight.Connection,
+  work: fn() -> Result(a, sqlight.Error),
+) -> Result(a, sqlight.Error) {
+  use Nil <- result.try(sql_exec(connection, "begin immediate"))
+  case work() {
+    Ok(value) ->
+      case sql_exec(connection, "commit") {
+        Ok(Nil) -> Ok(value)
+        Error(error) -> {
+          let _ = sql_exec(connection, "rollback")
+          Error(error)
+        }
+      }
+    Error(error) -> {
+      let _ = sql_exec(connection, "rollback")
+      Error(error)
+    }
+  }
 }
 
 /// Execute all pending rows attached to an approved approval. Rows are
@@ -193,17 +240,24 @@ fn execute_nuclei_run(
     None -> Error(MissingProject)
   })
   use input <- result.try(decode_nuclei_input(run.input_json))
-  use template <- result.try(case pocs.get(connection, input.poc_id) {
-    Ok(Some(template)) -> Ok(template)
-    _ -> Error(BadInput)
+  use template_bits <- result.try(approved_template_bits(input))
+  let template_file = "approved-template-" <> input.template_sha256 <> ".yaml"
+  let workspace =
+    config.data_dir <> "/workspaces/p" <> int.to_string(project_id)
+  let template_path = workspace <> "/" <> template_file
+  use Nil <- result.try(case simplifile.create_directory_all(workspace) {
+    Ok(_) -> Ok(Nil)
+    Error(_) -> Error(ExecutionFailed("could not create project workspace"))
   })
-  use Nil <- result.try(verify_template_digest(
-    template.path,
-    input.template_sha256,
-  ))
+  use Nil <- result.try(
+    case simplifile.write_bits(template_path, template_bits) {
+      Ok(_) -> Ok(Nil)
+      Error(_) -> Error(ExecutionFailed("could not stage approved template"))
+    },
+  )
   let command =
     "nuclei -t "
-    <> runtime.shell_quote(template.path)
+    <> runtime.shell_quote(template_file)
     <> " -u "
     <> runtime.shell_quote(input.target)
     <> " -jsonl -silent"
@@ -230,7 +284,12 @@ fn execute_nuclei_run(
 }
 
 type NucleiInput {
-  NucleiInput(poc_id: Int, target: String, template_sha256: String)
+  NucleiInput(
+    poc_id: Int,
+    target: String,
+    template_sha256: String,
+    template_base64: String,
+  )
 }
 
 fn decode_nuclei_input(input_json: String) -> Result(NucleiInput, ToolError) {
@@ -248,7 +307,17 @@ fn nuclei_input_decoder() -> decode.Decoder(NucleiInput) {
     "",
     decode.string,
   )
-  decode.success(NucleiInput(poc_id:, target:, template_sha256:))
+  use template_base64 <- decode.optional_field(
+    "template_base64",
+    "",
+    decode.string,
+  )
+  decode.success(NucleiInput(
+    poc_id:,
+    target:,
+    template_sha256:,
+    template_base64:,
+  ))
 }
 
 type NucleiResultLine {
@@ -329,21 +398,20 @@ fn command_decoder() -> decode.Decoder(String) {
   decode.success(command)
 }
 
-pub fn verify_template_digest(
-  path: String,
-  approved_digest: String,
-) -> Result(Nil, ToolError) {
-  case approved_digest {
-    "" -> Error(ExecutionFailed("approved template digest missing"))
-    _ ->
-      case simplifile.read_bits(path) {
-        Error(_) -> Error(ExecutionFailed("template file unreadable"))
+fn approved_template_bits(input: NucleiInput) -> Result(BitArray, ToolError) {
+  case input.template_sha256, input.template_base64 {
+    "", _ -> Error(ExecutionFailed("approved template digest missing"))
+    _, "" -> Error(ExecutionFailed("approved template content missing"))
+    _, _ ->
+      case bit_array.base64_decode(input.template_base64) {
+        Error(_) ->
+          Error(ExecutionFailed("approved template content is invalid"))
         Ok(bits) ->
-          case evidence.digest_hex(bits) == approved_digest {
-            True -> Ok(Nil)
+          case evidence.digest_hex(bits) == input.template_sha256 {
+            True -> Ok(bits)
             False ->
               Error(ExecutionFailed(
-                "template changed after approval; request a fresh approval",
+                "approved template content does not match its digest",
               ))
           }
       }
