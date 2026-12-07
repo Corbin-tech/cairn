@@ -113,14 +113,7 @@ fn openai_compatible(
 ) -> Result(String, LlmError) {
   let endpoint =
     model_settings.endpoint_url(settings.provider, settings.endpoint)
-  let payload =
-    json.to_string(
-      json.object([
-        #("model", json.string(settings.model)),
-        #("messages", json.array(messages, message_json)),
-        #("max_completion_tokens", json.int(max_output_tokens)),
-      ]),
-    )
+  let payload = openai_request_body(settings, messages) |> json.to_string
   let headers = [
     #("content-type", "application/json"),
     #("authorization", "Bearer " <> settings.api_key),
@@ -130,6 +123,23 @@ fn openai_compatible(
     Ok(text) -> Ok(text)
     Error(_) -> Error(InvalidResponse)
   }
+}
+
+pub fn openai_request_body(
+  settings: ModelSettings,
+  messages: List(ChatMessage),
+) -> json.Json {
+  let output_limit_field = case
+    model_settings.endpoint_origin(settings.provider, settings.endpoint)
+  {
+    Ok("https://api.openai.com:443") -> "max_completion_tokens"
+    _ -> "max_tokens"
+  }
+  json.object([
+    #("model", json.string(settings.model)),
+    #("messages", json.array(messages, message_json)),
+    #(output_limit_field, json.int(max_output_tokens)),
+  ])
 }
 
 fn anthropic(
