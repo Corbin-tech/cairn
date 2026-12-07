@@ -105,11 +105,17 @@ pub fn proxy_url(profile: EgressProfile) -> Option(String) {
 }
 
 pub fn valid_address(host: String, port: Option(Int)) -> Bool {
+  let unbracketed = case
+    string.starts_with(host, "[") && string.ends_with(host, "]")
+  {
+    True -> host |> string.drop_start(1) |> string.drop_end(1)
+    False -> host
+  }
   case port {
     Some(port) if port > 0 && port <= 65_535 ->
       case uri.parse("http://" <> host <> ":" <> int.to_string(port)) {
         Ok(parsed) ->
-          parsed.host == Some(host)
+          { parsed.host == Some(host) || parsed.host == Some(unbracketed) }
           && parsed.port == Some(port)
           && parsed.userinfo == None
           && parsed.path == ""
