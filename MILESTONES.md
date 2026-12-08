@@ -8,7 +8,7 @@ clean tree, Apache-2.0 LICENSE.
 - [x] **M0 — Safety & hygiene**
   - Harden root `.gitignore`: add `.env`, `.env.*` (except `.env.example`), `*.db`, `*.db-wal`, `*.db-shm`,
     `.DS_Store`. Verify `data/sentinel.token` and `data/sentinel.db*` are untracked (`git status --ignored`).
-  - Add root `SECURITY.md`: authorized-use-only policy + disclosure contact (use `GitHub private vulnerability reporting`).
+  - Add root `SECURITY.md`: authorized-use-only policy + private disclosure channel (GitHub private vulnerability reporting).
   - Keep `.sunfire/` ignored (already self-ignored).
 - [x] **M1 — Doc truth pass (blocker for a security project)**
   - `README.md`: change "Status: scaffold (phase 0)" to "Phase 1 complete; static bearer token now, user

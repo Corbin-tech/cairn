@@ -15,8 +15,8 @@ audit trail exist to keep every action inside that authorization.
 If you find a security vulnerability in Cairn itself, please report
 it privately rather than opening a public issue:
 
-- GitHub private vulnerability reporting (Security tab)
-- **Subject:** `[cairn security] <short description>`
+- Open the repository's **Security** tab and choose **Report a vulnerability**
+  (GitHub private vulnerability reporting). Only the maintainers can see it.
 
 Please include a description of the issue, the affected version/commit, and
 steps to reproduce. You should receive an acknowledgement within 72 hours.
