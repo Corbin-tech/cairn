@@ -251,7 +251,7 @@ pub fn protects(backend: Backend) -> List(String) {
   case backend {
     Unsandboxed -> []
     _ -> [
-      "Sentinel's data directory (token, database, evidence, other projects)",
+      "Cairn's data directory (token, database, evidence, other projects)",
       "your home directory (keys, credentials, documents)",
       "writes outside the project workspace and temp folders",
     ]

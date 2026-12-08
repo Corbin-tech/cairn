@@ -2,7 +2,7 @@
 
 ## Authorized use only
 
-Gleam Sentinel is an **authorized-penetration-testing agent console**. It is
+Cairn is an **authorized-penetration-testing agent console**. It is
 built to support security testing of systems you have written authorization
 to test — nothing else. Do not run it against, or use it to attack, systems
 you do not own or lack explicit written permission to test. Misuse may
@@ -12,7 +12,7 @@ audit trail exist to keep every action inside that authorization.
 
 ## Reporting a vulnerability
 
-If you find a security vulnerability in Gleam Sentinel itself, please report
+If you find a security vulnerability in Cairn itself, please report
 it privately rather than opening a public issue:
 
 - GitHub private vulnerability reporting (Security tab)

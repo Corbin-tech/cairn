@@ -1,12 +1,16 @@
-# Gleam Sentinel
+<p align="center"><img src="docs/brand/cairn.svg" width="180" alt="Cairn, a friendly granite rock with a glowing blue crystal seam"></p>
 
-An authorized-penetration-testing operations console written in [Gleam](https://gleam.run) on the BEAM.
+<h1 align="center">Cairn</h1>
 
-> **Authorized targets only.** Sentinel supports testing of systems you have written authorization to test. Read [`docs/security.md`](docs/security.md) before use. Report vulnerabilities in Sentinel itself privately per [`SECURITY.md`](SECURITY.md).
+<p align="center">An authorized-penetration-testing operations console written in <a href="https://gleam.run">Gleam</a> on the BEAM.</p>
+
+<p align="center"><sub>Formerly Gleam Sentinel. The repository, the Gleam package (<code>gleam_sentinel</code>) and the <code>SENTINEL_*</code> settings keep the original name, so existing setups keep working.</sub></p>
+
+> **Authorized targets only.** Cairn supports testing of systems you have written authorization to test. Read [`docs/security.md`](docs/security.md) before use. Report vulnerabilities in Cairn itself privately per [`SECURITY.md`](SECURITY.md).
 
 **Status: 0.2.0 integration release.** The application compiles, 66 tests pass, and the main workflows are live: operator auth, projects/assets/findings/evidence/reports, approval-gated workspace command execution, plaintext HTTP MITM capture, WebFuzz with egress profiles, Nuclei template sync/execution, GitHub OSINT polling, LLM-backed chat/tasks, devices inventory, and campaign fanout. Some roadmap items remain explicitly partial; see [`docs/roadmap.md`](docs/roadmap.md).
 
-![Sentinel console dashboard](docs/screenshots/console.png)
+![Cairn console dashboard](docs/screenshots/console.png)
 
 ## Console
 
@@ -25,6 +29,23 @@ An authorized-penetration-testing operations console written in [Gleam](https://
 ![Operations and approval execution](docs/screenshots/console-operations.png)
 ![Console help](docs/screenshots/console-help.png)
 
+## Meet Cairn
+
+A cairn is a stack of stones that marks the safe path on a trail. The rock in the console header shows what the console needs from you, and the browser tab icon follows it:
+
+<p align="center"><img src="docs/brand/cairn-moods.svg" width="900" alt="Cairn's six moods: idle, scanning, holding an amber approval flag, all clear with a green check, found something with a pink alert, and asleep"></p>
+
+| Mood | When |
+| --- | --- |
+| Idle | Nothing needs you |
+| Scanning | The console is refreshing its data |
+| Holding the flag | An approval is waiting for a decision |
+| All clear | An approved run just finished with exit 0 (shown for a few seconds) |
+| Found something | An approved run failed, or a new high or critical finding appeared (shown for a few seconds) |
+| Asleep | Signed out, or the server is unreachable |
+
+The artwork is original SVG drawn in the console's own colours. Each mood is in [`docs/brand/`](docs/brand/) as its own file.
+
 ## Quick start
 
 Requires Gleam 1.19+ and Erlang/OTP 27+.
@@ -35,7 +56,7 @@ gleam test         # test suite
 gleam run -m gleam_sentinel -- version
 ```
 
-On first boot Sentinel creates `data/sentinel.db` and `data/sentinel.token` (mode 0600). Every `/api` route except documented probes/auth status/login requires `Authorization: Bearer <token>`; operator session tokens are also accepted. First-user bootstrap is open only as a route but requires the machine bearer token, so local shell access alone cannot silently create an operator account.
+On first boot Cairn creates `data/sentinel.db` and `data/sentinel.token` (mode 0600). Every `/api` route except documented probes/auth status/login requires `Authorization: Bearer <token>`; operator session tokens are also accepted. First-user bootstrap is open only as a route but requires the machine bearer token, so local shell access alone cannot silently create an operator account.
 
 | Variable | Default | Meaning |
 | --- | --- | --- |

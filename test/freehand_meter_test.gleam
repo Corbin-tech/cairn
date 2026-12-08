@@ -167,6 +167,6 @@ pub fn usage_ledger_totals_and_meter_test() {
   llm_usage.budget_used(connection) |> should.equal(Ok(#(1, 1)))
   llm_usage.meter_line(connection, 1024)
   |> should.equal(
-    "[Sentinel meter: 1 of 100 provider calls used in the last 24h, 1 of 10 this minute; replies are capped at 1024 tokens.]",
+    "[Cairn meter: 1 of 100 provider calls used in the last 24h, 1 of 10 this minute; replies are capped at 1024 tokens.]",
   )
 }

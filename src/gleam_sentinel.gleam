@@ -1,4 +1,5 @@
-//// Sentinel: an authorized-pentest agent console in Gleam, inspired by
+//// Cairn (package `gleam_sentinel`): an authorized-pentest agent console in
+//// Gleam, inspired by
 //// zgsfsec's Full-Chain-Sentinel-System. See README.md for the feature
 //// map and docs/roadmap.md for the phased build-out.
 ////

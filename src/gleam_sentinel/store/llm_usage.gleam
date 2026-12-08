@@ -173,7 +173,7 @@ pub fn meter_line(connection: sqlight.Connection, max_output: Int) -> String {
   let cap = "replies are capped at " <> int.to_string(max_output) <> " tokens."
   case budget_used(connection) {
     Ok(#(minute, day)) ->
-      "[Sentinel meter: "
+      "[Cairn meter: "
       <> int.to_string(day)
       <> " of "
       <> int.to_string(model_settings.calls_per_day)
@@ -184,7 +184,7 @@ pub fn meter_line(connection: sqlight.Connection, max_output: Int) -> String {
       <> " this minute; "
       <> cap
       <> "]"
-    Error(_) -> "[Sentinel meter unavailable; " <> cap <> "]"
+    Error(_) -> "[Cairn meter unavailable; " <> cap <> "]"
   }
 }
 

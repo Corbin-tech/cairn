@@ -499,7 +499,7 @@ fn render_binary_response(
   let head =
     "HTTP/1.1 "
     <> int.to_string(status)
-    <> " Sentinel\r\n"
+    <> " Cairn\r\n"
     <> header_lines
     <> "content-length: "
     <> int.to_string(bit_array.byte_size(body))
@@ -522,7 +522,7 @@ fn render_closing_response(
     })
     |> list.map(fn(pair) { pair.0 <> ": " <> pair.1 })
     |> string.join("\r\n")
-  let base = "HTTP/1.1 " <> int.to_string(status) <> " Sentinel\r\n"
+  let base = "HTTP/1.1 " <> int.to_string(status) <> " Cairn\r\n"
   let extra =
     "content-length: "
     <> int.to_string(body_size)

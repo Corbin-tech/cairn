@@ -52,7 +52,7 @@ pub fn markdown_renders_engagement_test() {
   let assert Ok(markdown) = report.markdown(connection, project.id)
 
   // Header carries the project and its scope.
-  { string.starts_with(markdown, "# Sentinel engagement report — ACME Web") }
+  { string.starts_with(markdown, "# Cairn engagement report — ACME Web") }
   |> should.be_true
   string.contains(markdown, "scope: example.com") |> should.be_true
 

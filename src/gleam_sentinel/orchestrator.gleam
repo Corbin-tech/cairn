@@ -164,7 +164,7 @@ fn execute(
           [
             ChatMessage(
               System,
-              "You are Sentinel's orchestrator for authorized security testing. Answer the operator's task accurately. Do not claim target-side actions were performed; those require approval-gated tools.",
+              "You are Cairn's orchestrator for authorized security testing. Answer the operator's task accurately. Do not claim target-side actions were performed; those require approval-gated tools.",
             ),
             ChatMessage(User, queued.prompt),
           ],
