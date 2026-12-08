@@ -8,7 +8,7 @@
 
 > **Authorized targets only.** Cairn supports testing of systems you have written authorization to test. Read [`docs/security.md`](docs/security.md) before use. Report vulnerabilities in Cairn itself privately per [`SECURITY.md`](SECURITY.md).
 
-**Status: 0.2.0 integration release.** The application compiles, 66 tests pass, and the main workflows are live: operator auth, projects/assets/findings/evidence/reports, approval-gated workspace command execution, plaintext HTTP MITM capture, WebFuzz with egress profiles, Nuclei template sync/execution, GitHub OSINT polling, LLM-backed chat/tasks, devices inventory, and campaign fanout. Some roadmap items remain explicitly partial; see [`docs/roadmap.md`](docs/roadmap.md).
+**Status: 0.2.0 integration release.** The application compiles, the test suite passes, and the main workflows are live: operator auth, projects/assets/findings/evidence/reports, approval-gated workspace command execution, plaintext HTTP MITM capture, WebFuzz with egress profiles, Nuclei template sync/execution, GitHub OSINT polling, LLM-backed chat/tasks, devices inventory, and campaign fanout. Some roadmap items remain explicitly partial; see [`docs/roadmap.md`](docs/roadmap.md).
 
 ![Cairn console dashboard](docs/screenshots/console.png)
 

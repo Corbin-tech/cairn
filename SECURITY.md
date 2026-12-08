@@ -16,7 +16,7 @@ If you find a security vulnerability in Cairn itself, please report
 it privately rather than opening a public issue:
 
 - GitHub private vulnerability reporting (Security tab)
-- **Subject:** `[gleam-sentinel security] <short description>`
+- **Subject:** `[cairn security] <short description>`
 
 Please include a description of the issue, the affected version/commit, and
 steps to reproduce. You should receive an acknowledgement within 72 hours.

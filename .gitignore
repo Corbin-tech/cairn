@@ -28,3 +28,7 @@ data/
 
 # Scratch runtime directories from manual end-to-end runs (may hold tokens and keys)
 tmp_*/
+
+# Local agent and tool state (worktrees, settings, run logs)
+.claude/
+.sunfire/
